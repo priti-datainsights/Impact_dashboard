@@ -2513,10 +2513,13 @@ def render_ops_dashboard():
    # ═════════════════════════════════════════════════════════════════════════
     # TAB 6 — BASELINE ONLY METRICS (R.I.S.E. EDITION)
     # ═════════════════════════════════════════════════════════════════════════
+  # ═════════════════════════════════════════════════════════════════════════
+    # TAB 6 — BASELINE ONLY METRICS (R.I.S.E. EDITION)
+    # ═════════════════════════════════════════════════════════════════════════
     with tab_bl:
         st.markdown("### 🎯 Baseline-Only Impact Metrics")
         st.caption(
-            "Select Baseline workbook(s) and state(s) from the application folder. "
+            "Select Baseline workbook(s), state(s), subject(s), and grade(s) from the application folder. "
             "Evaluates Baseline performance using the R.I.S.E. framework (Reviving, Initiating, Shaping, Evolving)."
         )
 
@@ -2549,7 +2552,8 @@ def render_ops_dashboard():
                 or [bl_file_names[0]]
             )
 
-            flt_col1, flt_col2 = st.columns(2)
+            # ── 4-Column Filter Bar: Workbook | State | Subject | Grade ──────
+            flt_col1, flt_col2, flt_col3, flt_col4 = st.columns(4)
 
             with flt_col1:
                 selected_bl_files = st.multiselect(
@@ -2557,7 +2561,7 @@ def render_ops_dashboard():
                     options=bl_file_names,
                     default=default_bl_files,
                     key="bl_selected_files",
-                    placeholder="Select one or more Baseline files…",
+                    placeholder="Select workbook(s)…",
                 )
 
             if not selected_bl_files:
@@ -2576,8 +2580,11 @@ def render_ops_dashboard():
                 if bl_raw.empty:
                     st.error("⚠️ The selected Baseline workbook(s) are empty.")
                 else:
-                    # ── Detect & Filter by State ─────────────────────────────
-                    col_state = _pick_col(bl_raw, ["State", "Center State", "Centre State"])
+                    col_state   = _pick_col(bl_raw, ["State", "Center State", "Centre State"])
+                    col_subject = _pick_col(bl_raw, ["Subject", "Subject Name"])
+                    col_grade   = _pick_col(bl_raw, ["Grade", "Class", "Std", "Standard"])
+
+                    # Normalise State, Subject & Grade text for clean filtering
                     if col_state:
                         bl_raw[col_state] = (
                             bl_raw[col_state].astype(str)
@@ -2587,7 +2594,20 @@ def render_ops_dashboard():
                             .str.strip()
                             .replace({"nan": "Unknown", "": "Unknown"})
                         )
+                    if col_subject:
+                        bl_raw[col_subject] = (
+                            bl_raw[col_subject].astype(str).str.strip()
+                            .replace({"nan": "Unknown", "": "Unknown"})
+                        )
+                    if col_grade:
+                        bl_raw[col_grade] = (
+                            bl_raw[col_grade].astype(str)
+                            .str.replace(r"\.0$", "", regex=True)
+                            .str.strip()
+                            .replace({"nan": "Unknown", "": "Unknown"})
+                        )
 
+                    # Filter 2: State
                     with flt_col2:
                         if col_state:
                             available_bl_states = sorted(bl_raw[col_state].dropna().unique())
@@ -2596,16 +2616,64 @@ def render_ops_dashboard():
                                 options=available_bl_states,
                                 default=available_bl_states,
                                 key="bl_manual_states",
-                                placeholder="Select one or more states…",
+                                placeholder="Select state(s)…",
                             )
                         else:
                             selected_bl_states = []
 
+                    bl_step1 = (
+                        bl_raw[bl_raw[col_state].isin(selected_bl_states)].copy()
+                        if (col_state and selected_bl_states)
+                        else (pd.DataFrame() if col_state else bl_raw.copy())
+                    )
+
+                    # Filter 3: Subject (cascades from State)
+                    with flt_col3:
+                        if col_subject and not bl_step1.empty:
+                            available_bl_subjects = sorted(bl_step1[col_subject].dropna().unique())
+                            selected_bl_subjects = st.multiselect(
+                                "📚 Select Subject(s)",
+                                options=available_bl_subjects,
+                                default=available_bl_subjects,
+                                key="bl_manual_subjects",
+                                placeholder="Select subject(s)…",
+                            )
+                        else:
+                            selected_bl_subjects = []
+
+                    bl_step2 = (
+                        bl_step1[bl_step1[col_subject].isin(selected_bl_subjects)].copy()
+                        if (col_subject and selected_bl_subjects)
+                        else (pd.DataFrame() if col_subject else bl_step1.copy())
+                    )
+
+                    # Filter 4: Grade (cascades from State & Subject, sorted numerically)
+                    with flt_col4:
+                        if col_grade and not bl_step2.empty:
+                            available_bl_grades = sorted(
+                                bl_step2[col_grade].dropna().unique(),
+                                key=lambda x: int(x) if str(x).isdigit() else 99,
+                            )
+                            selected_bl_grades = st.multiselect(
+                                "🎓 Select Grade(s)",
+                                options=available_bl_grades,
+                                default=available_bl_grades,
+                                key="bl_manual_grades",
+                                placeholder="Select grade(s)…",
+                            )
+                        else:
+                            selected_bl_grades = []
+
                     if col_state and not selected_bl_states:
                         st.warning("⚠️ Please select at least one state to display Baseline metrics.")
+                    elif col_subject and not selected_bl_subjects:
+                        st.warning("⚠️ Please select at least one subject to display Baseline metrics.")
+                    elif col_grade and not selected_bl_grades:
+                        st.warning("⚠️ Please select at least one grade to display Baseline metrics.")
                     else:
-                        if col_state:
-                            bl_raw = bl_raw[bl_raw[col_state].isin(selected_bl_states)].copy()
+                        bl_raw = bl_step2
+                        if col_grade:
+                            bl_raw = bl_raw[bl_raw[col_grade].isin(selected_bl_grades)].copy()
 
                         # ── Resolve Score & Obtained Marks ───────────────────
                         col_score = _pick_col(bl_raw, [
@@ -2642,12 +2710,10 @@ def render_ops_dashboard():
                         bl_raw = bl_raw.dropna(subset=[col_score])
 
                         if bl_raw.empty:
-                            st.error("⚠️ No valid numeric Baseline scores found for the selected state(s).")
+                            st.error("⚠️ No valid numeric Baseline scores found for the selected filters.")
                         else:
                             col_student = _pick_col(bl_raw, ["Student ID", "Student Name", "Child ID", "Learner ID", "Name"])
                             col_center  = _pick_col(bl_raw, ["Center Name", "Centre Name", "Center", "Centre", "School"])
-                            col_subject = _pick_col(bl_raw, ["Subject", "Subject Name"])
-                            col_grade   = _pick_col(bl_raw, ["Grade", "Class", "Std", "Standard"])
                             col_gender  = _pick_col(bl_raw, ["Gender", "Sex"])
                             col_cat     = _pick_col(bl_raw, ["Category", "Rubrics", "RISE", "R.I.S.E"])
 
@@ -2686,11 +2752,11 @@ def render_ops_dashboard():
                                 bl_mean_display = f"{bl_df['_score'].mean():.1f}%"
                                 bl_mean_sub = "percentage mean"
 
-                            # ── KPI Strip ────────────────────────────────────
-                            n_assessed  = bl_df[col_student].nunique() if col_student else len(bl_df)
+                            # ── KPI Strip (Retaining BL Score Mean) ──────────
+                            n_assessed   = bl_df[col_student].nunique() if col_student else len(bl_df)
                             evolving_pct = (bl_df["RISE_Category"] == "Evolving").mean() * 100
                             reviving_pct = (bl_df["RISE_Category"] == "Reviving").mean() * 100
-                            n_centres   = bl_df[col_center].nunique() if col_center else 0
+                            n_centres    = bl_df[col_center].nunique() if col_center else 0
 
                             k1, k2, k3, k4, k5 = st.columns(5)
                             k1.markdown(_kpi("Students Assessed", f"{n_assessed:,}",    P["teal"],   f"{n_centres} centres" if col_center else "total rows"), unsafe_allow_html=True)
@@ -2701,7 +2767,7 @@ def render_ops_dashboard():
 
                             st.markdown("---")
 
-                            # ── Row 1: R.I.S.E. Category Shift Pie + Baseline R.I.S.E. Bar Chart ──
+                            # ── Row 1: R.I.S.E. Category Shift Pie + Overall Baseline R.I.S.E. Bar ──
                             rise_summary = (
                                 bl_df["RISE_Category"]
                                 .value_counts()
@@ -2768,49 +2834,108 @@ def render_ops_dashboard():
                                 )
                                 st.plotly_chart(fig_rise_bar, use_container_width=True)
 
-                            # ── Row 2: State & Gender Diagnostics ────────────
-                            if col_state or col_gender:
+                            # ── Row 2: Baseline R.I.S.E by Grade (Screenshot) + State-wise R.I.S.E. Composition ──
+                            if col_grade or col_state:
                                 st.markdown("---")
-                                c5, c6 = st.columns([1.4, 1])
-                                with c5:
-                                    if col_state:
-                                        st.markdown("##### State-wise Avg Baseline %")
-                                        st_bl = (
-                                            bl_df.groupby(col_state)["_score"].mean()
-                                            .reset_index().rename(columns={"_score": "Avg BL%"})
-                                            .sort_values("Avg BL%", ascending=True)
+                                c3, c4 = st.columns(2)
+
+                                with c3:
+                                    if col_grade:
+                                        st.markdown("##### 📚 Baseline R.I.S.E by Grade")
+                                        grade_order = sorted(
+                                            bl_df[col_grade].dropna().unique(),
+                                            key=lambda x: int(x) if str(x).isdigit() else 99,
                                         )
-                                        fig_st_bl = px.bar(
-                                            st_bl, x="Avg BL%", y=col_state, orientation="h",
-                                            text=st_bl["Avg BL%"].round(1).astype(str) + "%",
-                                            color_discrete_sequence=[P["teal"]],
+                                        g_rise = (
+                                            bl_df.groupby([col_grade, "RISE_Category"], observed=False)
+                                            .size()
+                                            .reset_index(name="Count")
                                         )
-                                        fig_st_bl.update_traces(textposition="outside", marker_line_width=0)
-                                        _layout(fig_st_bl, height=max(260, len(st_bl) * 36), margin=dict(l=0, r=60, t=20, b=0))
-                                        fig_st_bl.update_layout(
-                                            xaxis=dict(range=[0, 112], title="Avg Baseline %"),
-                                            yaxis_title="",
+                                        g_rise["Pct"] = g_rise.groupby(col_grade)["Count"].transform(
+                                            lambda x: (x / x.sum() * 100) if x.sum() > 0 else 0.0
                                         )
-                                        st.plotly_chart(fig_st_bl, use_container_width=True)
-                                with c6:
-                                    if col_gender and col_subject:
-                                        st.markdown("##### Gender Comparison by Subject")
-                                        gen_bl = bl_df.groupby([col_subject, col_gender])["_score"].mean().reset_index()
-                                        fig_gen_bl = px.bar(
-                                            gen_bl, x=col_subject, y="_score", color=col_gender,
-                                            barmode="group", text_auto=".1f",
-                                            color_discrete_map={
-                                                "Male": P["teal"], "Female": P["coral"],
-                                                "Boys": P["teal"], "Girls": P["coral"],
-                                                "Boy": P["teal"],  "Girl": P["coral"],
+                                        fig_g_rise = px.bar(
+                                            g_rise,
+                                            x=col_grade,
+                                            y="Pct",
+                                            color="RISE_Category",
+                                            color_discrete_map=RISE_COLORS,
+                                            text=g_rise["Pct"].apply(lambda x: f"{x:.1f}%" if x > 5 else ""),
+                                            category_orders={
+                                                "RISE_Category": RISE_ORDER,
+                                                col_grade: grade_order,
                                             },
                                         )
-                                        _layout(fig_gen_bl, height=300, legend_bottom=True)
-                                        fig_gen_bl.update_layout(
-                                            yaxis=dict(range=[0, 105], title="Avg BL %"),
-                                            xaxis_title="",
+                                        fig_g_rise.update_traces(
+                                            textposition="inside",
+                                            insidetextanchor="middle",
+                                            hovertemplate="<b>Grade %{x}</b> · %{fullData.name}<br>Share: %{y:.1f}%<extra></extra>",
                                         )
-                                        st.plotly_chart(fig_gen_bl, use_container_width=True)
+                                        _layout(fig_g_rise, height=380, legend_bottom=True, margin=dict(l=0, r=0, t=20, b=60))
+                                        fig_g_rise.update_layout(
+                                            barmode="stack",
+                                            xaxis_title="Grade",
+                                            yaxis=dict(range=[0, 102], title="% of Students"),
+                                        )
+                                        st.plotly_chart(fig_g_rise, use_container_width=True)
+
+                                with c4:
+                                    if col_state:
+                                        st.markdown("##### 🗺️ State-wise R.I.S.E. Composition")
+                                        st_rise = (
+                                            bl_df.groupby([col_state, "RISE_Category"], observed=False)
+                                            .size()
+                                            .reset_index(name="Count")
+                                        )
+                                        st_rise["Pct"] = st_rise.groupby(col_state)["Count"].transform(
+                                            lambda x: (x / x.sum() * 100) if x.sum() > 0 else 0.0
+                                        )
+                                        state_order = sorted(bl_df[col_state].dropna().unique())
+                                        fig_st_rise = px.bar(
+                                            st_rise,
+                                            x=col_state,
+                                            y="Pct",
+                                            color="RISE_Category",
+                                            color_discrete_map=RISE_COLORS,
+                                            text=st_rise["Pct"].apply(lambda x: f"{x:.1f}%" if x > 5 else ""),
+                                            category_orders={
+                                                "RISE_Category": RISE_ORDER,
+                                                col_state: state_order,
+                                            },
+                                        )
+                                        fig_st_rise.update_traces(
+                                            textposition="inside",
+                                            insidetextanchor="middle",
+                                            hovertemplate="<b>%{x}</b> · %{fullData.name}<br>Share: %{y:.1f}%<extra></extra>",
+                                        )
+                                        _layout(fig_st_rise, height=380, legend_bottom=True, margin=dict(l=0, r=0, t=20, b=60))
+                                        fig_st_rise.update_layout(
+                                            barmode="stack",
+                                            xaxis_title="State",
+                                            yaxis=dict(range=[0, 102], title="R.I.S.E. (% of Students)"),
+                                        )
+                                        st.plotly_chart(fig_st_rise, use_container_width=True)
+
+                            # ── Row 3: Gender Comparison by Subject (If Available) ──
+                            if col_gender and col_subject:
+                                st.markdown("---")
+                                st.markdown("##### 🚻 Gender Comparison by Subject (Mean Baseline %)")
+                                gen_bl = bl_df.groupby([col_subject, col_gender])["_score"].mean().reset_index()
+                                fig_gen_bl = px.bar(
+                                    gen_bl, x=col_subject, y="_score", color=col_gender,
+                                    barmode="group", text_auto=".1f",
+                                    color_discrete_map={
+                                        "Male": P["teal"], "Female": P["coral"],
+                                        "Boys": P["teal"], "Girls": P["coral"],
+                                        "Boy": P["teal"],  "Girl": P["coral"],
+                                    },
+                                )
+                                _layout(fig_gen_bl, height=300, legend_bottom=True)
+                                fig_gen_bl.update_layout(
+                                    yaxis=dict(range=[0, 105], title="Avg BL %"),
+                                    xaxis_title="",
+                                )
+                                st.plotly_chart(fig_gen_bl, use_container_width=True)
 
                             # ── Priority Centres Table (R.I.S.E. Breakdown) ──
                             if col_center:
