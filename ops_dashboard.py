@@ -5,27 +5,6 @@ ops_dashboard.py
 Operations & Impact Command Center  —  eVidyaloka VRM
 Data source: auto-detected monthly workbooks for VRM, DRM, Topic & SubTopic,
 and Baseline assessments from the application directory.
-
-Sheets used (VRM)
-─────────────────
-  Active VT            — primary operational data (one row per vol-offering)
-  Dropped VT           — volunteers who dropped their offering(s)
-  Newly Registered VT  — all volunteers who registered in the current period
-
-Sheets used (DRM)
-─────────────────
-  SESSION DUMP         — session-level log (1 row per session)
-  DRM                  — centre-level summary
-  DRM1                 — alternate centre summary with total attendance
-  Offering Details     — one row per offering (grade × subject × centre)
-  Active centers       — centre master with registration data
-  New Enrolled student — mid-month new enrolments
-
-Sheets used (Topic)
-───────────────────
-  Topic-SubTopic       — session topic & subtopic coverage
-  Cancelled Sessions   — cancelled session details
-  Offline Sessions     — offline session details
 """
 
 import streamlit as st
@@ -44,20 +23,16 @@ DATA_DIR = os.path.dirname(os.path.abspath(__file__))
 # Matches VRM_April_2026.xlsx, DRM_May_2026.xlsx, VRM__May__2026.xlsx, etc.
 MONTH_FILE_RE = re.compile(r"^(VRM|DRM)_+([A-Za-z]+)_+(\d{4})\s*\.xlsx$", re.IGNORECASE)
 
-# Matches all Topic workbook naming variations in the repository, e.g.:
-#   Topic_July_2026 .xlsx
-#   Topic_SubTopic_Cancelled_Offline_August_2026.xlsx
-#   Topic-SubTopic-Cancelled-Offline-June2026.xlsx
-#   Topic-Subtopic-CancelledRemarks-Apr26.xlsx
+# Matches all Topic workbook naming variations in the repository
 TOPIC_FILE_RE = re.compile(
     r"^Topics?.*?(January|February|March|April|May|June|July|August|September|October|November|December|"
     r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[_\-\s]*(\d{2}|\d{4})\s*\.xlsx$",
     re.IGNORECASE,
 )
 
-# Matches Baseline workbooks in DATA_DIR (e.g., BL-Data-1Jun-26Oct26.xlsx,
-# BL_July_2026.xlsx, AltenUP-WB-BL-EL-Data-AY25-26.xlsx, etc.)
-BASELINE_FILE_RE = re.compile(r"(^|[_\-\s])(BL|Baseline)([_\-\s\.]|$)", re.IGNORECASE)
+# Matches pure Baseline workbooks in DATA_DIR (e.g., BL-Data-1Jun-26Oct26.xlsx, BL_July_2026.xlsx)
+BASELINE_ONLY_FILE_RE = re.compile(r"^(BL|Baseline)([_\-\s\.]|$)", re.IGNORECASE)
+ENDLINE_COMBINED_RE   = re.compile(r"(^|[_\-\s])(EL|Endline)([_\-\s\.]|$)", re.IGNORECASE)
 
 SHEET_ACTIVE  = "Active VT"
 SHEET_DROPPED = "Dropped VT"
@@ -86,8 +61,7 @@ def _canonical_year(year_str: str) -> str:
 
 
 def _month_sort_key(month_name: str) -> int:
-    """Map a month name ('April', 'Apr', ...) to its calendar number (1-12)
-    for chronological sorting. Unrecognised names sort first (0)."""
+    """Map a month name ('April', 'Apr', ...) to its calendar number (1-12)."""
     cleaned = month_name.strip()
     if cleaned.lower() == "sept":
         return 9
@@ -146,7 +120,7 @@ def discover_monthly_files(data_dir: str) -> dict:
 
 
 def discover_baseline_files(data_dir: str) -> dict[str, str]:
-    """Return {filename: full_path} for all Baseline Excel workbooks in `data_dir`."""
+    """Return {filename: full_path} for Baseline-only Excel workbooks in `data_dir`."""
     try:
         filenames = os.listdir(data_dir)
     except OSError:
@@ -158,7 +132,8 @@ def discover_baseline_files(data_dir: str) -> dict[str, str]:
             continue
         if not fname.lower().endswith((".xlsx", ".xls")):
             continue
-        if BASELINE_FILE_RE.search(fname):
+        # Include only pure Baseline files (exclude combined BL-EL / EL-BL workbooks)
+        if BASELINE_ONLY_FILE_RE.search(fname) and not ENDLINE_COMBINED_RE.search(fname):
             found[fname] = os.path.join(data_dir, fname)
     return found
 
@@ -187,12 +162,6 @@ def discover_excel_files(data_dir: str, exclude_vrm_drm: bool = True) -> list[st
 # ─────────────────────────────────────────────────────────────────────────────
 
 def get_quarter_label(month_num: int, year: int) -> str:
-    """Financial year quarters:
-       Q1 = Apr-Jun
-       Q2 = Jul-Sep
-       Q3 = Oct-Dec
-       Q4 = Jan-Mar
-    """
     if month_num in (4, 5, 6):
         return f"Q1 {year} (Apr–Jun)"
     elif month_num in (7, 8, 9):
@@ -204,7 +173,6 @@ def get_quarter_label(month_num: int, year: int) -> str:
 
 
 def discover_quarterly_files(data_dir: str) -> dict:
-    """Group available monthly VRM/DRM/Topic files into financial quarters."""
     monthly = discover_monthly_files(data_dir)
     quarters = {}
 
@@ -239,10 +207,6 @@ def discover_quarterly_files(data_dir: str) -> dict:
 
 
 def get_half_yearly_label(month_num: int, year: int) -> str:
-    """Financial year half-years:
-       H1 = Apr-Sep
-       H2 = Oct-Mar
-    """
     if month_num in (4, 5, 6, 7, 8, 9):
         return f"H1 {year} (Apr–Sep)"
     else:
@@ -251,7 +215,6 @@ def get_half_yearly_label(month_num: int, year: int) -> str:
 
 
 def discover_half_yearly_files(data_dir: str) -> dict:
-    """Group available monthly VRM/DRM/Topic files into financial half-years."""
     monthly = discover_monthly_files(data_dir)
     half_years = {}
 
@@ -290,10 +253,6 @@ def discover_half_yearly_files(data_dir: str) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def load_selected_vrm_data(selected_entries: list) -> dict:
-    """
-    Loads VRM data for multiple selected month entries and concatenates 
-    them together across 'active', 'dropped', and 'new_reg' sheets.
-    """
     active_dfs, dropped_dfs, new_reg_dfs = [], [], []
 
     for entry in selected_entries:
@@ -324,10 +283,6 @@ def load_selected_vrm_data(selected_entries: list) -> dict:
 
 
 def load_selected_drm_data(selected_entries: list) -> dict:
-    """
-    Loads DRM data for multiple selected month entries and concatenates 
-    them across all individual DRM sheets.
-    """
     sess_dfs, drm_dfs, ac_dfs, od_dfs, ne_dfs = [], [], [], [], []
 
     for entry in selected_entries:
@@ -358,7 +313,6 @@ def load_selected_drm_data(selected_entries: list) -> dict:
 
 @st.cache_data(show_spinner=False)
 def load_topic_workbook(path: str) -> dict:
-    """Read Topic-SubTopic, Cancelled Sessions, and Offline Sessions from a Topic workbook."""
     if not os.path.exists(path):
         return {"topic": pd.DataFrame(), "cancelled": pd.DataFrame(), "offline": pd.DataFrame()}
 
@@ -388,10 +342,6 @@ def load_topic_workbook(path: str) -> dict:
 
 
 def load_selected_topic_data(selected_entries: list) -> dict:
-    """
-    Loads Topic workbooks for the selected reporting period entries (Monthly,
-    Quarterly, or Half-Yearly) and concatenates them across sheets.
-    """
     topic_dfs, cancelled_dfs, offline_dfs = [], [], []
     matched_months = []
     missing_months = []
@@ -1230,13 +1180,15 @@ def render_ops_dashboard():
                 st.plotly_chart(fig_ref, use_container_width=True)
 
             with col_b2:
-                st.markdown("##### By Profession")
+                st.markdown("##### By Profession (Top 6)")
                 prof_data = (
                     vol_df.groupby("Profession_clean")["Volunteer id"].nunique()
                     .reset_index()
                     .rename(columns={"Volunteer id": "Volunteers"})
                     .sort_values("Volunteers", ascending=False)
+                    .head(6)
                 )
+                top6_prof_total = int(prof_data["Volunteers"].sum())
                 fig_prof = px.pie(
                     prof_data, names="Profession_clean", values="Volunteers",
                     hole=0.45, color_discrete_sequence=SEQ,
@@ -1252,8 +1204,8 @@ def render_ops_dashboard():
                     plot_bgcolor=BG, paper_bgcolor=BG,
                     margin=dict(l=10, r=10, t=40, b=10),
                     annotations=[dict(
-                        text=f"<b>{unique_vols:,}</b><br>Vols",
-                        x=0.5, y=0.5, font_size=15, showarrow=False,
+                        text=f"<b>{top6_prof_total:,}</b><br>Top 6 Vols",
+                        x=0.5, y=0.5, font_size=14, showarrow=False,
                         font=dict(color="#2d3436"),
                     )],
                 )
@@ -1261,11 +1213,12 @@ def render_ops_dashboard():
 
             st.markdown("---")
 
-            st.markdown("#### Volunteer Residence — by State")
+            st.markdown("#### Volunteer Residence — Top 10 States")
             res_state = (
                 vol_df.groupby("Residence state")["Volunteer id"].nunique()
                 .reset_index()
                 .rename(columns={"Volunteer id": "Volunteers"})
+                .nlargest(10, "Volunteers")
                 .sort_values("Volunteers", ascending=True)
             )
             fig_res = px.bar(
@@ -1279,7 +1232,7 @@ def render_ops_dashboard():
                 hovertemplate="<b>%{y}</b><br>Volunteers: %{x:,}<extra></extra>",
             )
             fig_res.update_coloraxes(showscale=False)
-            _layout(fig_res, height=max(300, len(res_state) * 28),
+            _layout(fig_res, height=max(300, len(res_state) * 32),
                     margin=dict(l=0, r=60, t=20, b=0))
             fig_res.update_layout(xaxis_title="Volunteers", yaxis_title="")
             fig_res.update_xaxes(showgrid=True, gridcolor=GRID)
@@ -1374,14 +1327,17 @@ def render_ops_dashboard():
                 st.info("Gender data not available in the Newly Registered sheet.")
 
             st.markdown("---")
-            st.markdown("#### Dropped Volunteers — Reason Breakdown")
-            st.caption("Source: Dropped VT sheet — volunteers who exited their offering(s).")
+            st.markdown("#### Dropped Volunteers — Top 6 Reasons Breakdown")
+            st.caption("Source: Dropped VT sheet — top 6 reasons why volunteers exited their offering(s).")
             if not dropped.empty and "Reasons" in dropped.columns:
                 reason_counts = (
                     dropped["Reasons"].fillna("Not specified")
-                    .value_counts().reset_index()
+                    .value_counts()
+                    .head(6)
+                    .reset_index()
                 )
                 reason_counts.columns = ["Reason", "Count"]
+                reason_counts = reason_counts.sort_values("Count", ascending=True)
                 fig_drop = px.bar(
                     reason_counts, x="Count", y="Reason",
                     orientation="h", text="Count",
@@ -1393,7 +1349,7 @@ def render_ops_dashboard():
                     hovertemplate="<b>%{y}</b><br>Count: %{x}<extra></extra>",
                 )
                 fig_drop.update_coloraxes(showscale=False)
-                _layout(fig_drop, height=max(220, len(reason_counts) * 42),
+                _layout(fig_drop, height=max(240, len(reason_counts) * 44),
                         margin=dict(l=0, r=60, t=20, b=0))
                 fig_drop.update_layout(xaxis_title="Volunteers", yaxis_title="")
                 fig_drop.update_xaxes(showgrid=True, gridcolor=GRID)
@@ -1458,41 +1414,6 @@ def render_ops_dashboard():
                 font=dict(family="Inter, Helvetica, sans-serif", size=12),
             )
             st.plotly_chart(fig_donor, use_container_width=True)
-
-            col_d1, col_d2 = st.columns(2)
-            with col_d1:
-                st.markdown("##### Enrolled Students by Donor")
-                fig_enr = px.bar(
-                    donor_summary.sort_values("Enrolled", ascending=True),
-                    x="Enrolled", y="Donor", orientation="h", text="Enrolled",
-                    color="Enrolled",
-                    color_continuous_scale=[P["lavender"], P["violet"]],
-                )
-                fig_enr.update_traces(textposition="outside",
-                                      texttemplate="%{text:,}", marker_line_width=0)
-                fig_enr.update_coloraxes(showscale=False)
-                _layout(fig_enr, height=280, margin=dict(l=0, r=70, t=20, b=0))
-                fig_enr.update_layout(xaxis_title="Enrolled Students", yaxis_title="")
-                fig_enr.update_xaxes(showgrid=True, gridcolor=GRID)
-                fig_enr.update_yaxes(showgrid=False)
-                st.plotly_chart(fig_enr, use_container_width=True)
-
-            with col_d2:
-                st.markdown("##### CLH by Donor")
-                fig_clh_d = px.bar(
-                    donor_summary.sort_values("CLH", ascending=True),
-                    x="CLH", y="Donor", orientation="h", text="CLH",
-                    color="CLH",
-                    color_continuous_scale=[P["salmon"], P["coral"]],
-                )
-                fig_clh_d.update_traces(textposition="outside",
-                                        texttemplate="%{text:,}", marker_line_width=0)
-                fig_clh_d.update_coloraxes(showscale=False)
-                _layout(fig_clh_d, height=280, margin=dict(l=0, r=70, t=20, b=0))
-                fig_clh_d.update_layout(xaxis_title="Child Learning Hours", yaxis_title="")
-                fig_clh_d.update_xaxes(showgrid=True, gridcolor=GRID)
-                fig_clh_d.update_yaxes(showgrid=False)
-                st.plotly_chart(fig_clh_d, use_container_width=True)
 
             st.markdown("---")
 
@@ -1976,22 +1897,19 @@ def render_ops_dashboard():
 
                 st.markdown("---")
 
-                st.markdown("#### ❌ Cancellations & CLH Split")
+                st.markdown("#### ❌ Cancellation Reasons")
+                if "Cancel_reason" in sess.columns:
+                    canc_df = (
+                        sess[sess["Session_status"] == "Cancelled"]
+                        ["Cancel_reason"].fillna("Not specified")
+                        .value_counts().reset_index()
+                    )
+                    canc_df.columns = ["Reason", "Count"]
+                    total_canc = canc_df["Count"].sum()
 
-                col_ca1, col_ca2 = st.columns([1, 1.4])
-
-                with col_ca1:
-                    st.markdown("##### Cancellation reasons")
-                    if "Cancel_reason" in sess.columns:
-                        canc_df = (
-                            sess[sess["Session_status"] == "Cancelled"]
-                            ["Cancel_reason"].fillna("Not specified")
-                            .value_counts().reset_index()
-                        )
-                        canc_df.columns = ["Reason", "Count"]
-                        total_canc = canc_df["Count"].sum()
-
-                        if not canc_df.empty:
+                    if not canc_df.empty:
+                        col_ca1, col_ca2 = st.columns([1.2, 1])
+                        with col_ca1:
                             fig_canc = px.pie(
                                 canc_df, names="Reason", values="Count",
                                 hole=0.52,
@@ -2015,8 +1933,10 @@ def render_ops_dashboard():
                             )
                             st.plotly_chart(fig_canc, use_container_width=True)
 
+                        with col_ca2:
                             top_reason = canc_df.iloc[0]["Reason"]
                             top_pct    = canc_df.iloc[0]["Count"] / total_canc * 100
+                            st.markdown("<br>", unsafe_allow_html=True)
                             st.markdown(
                                 _insight_box(
                                     f"<b>{top_pct:.0f}%</b> of cancellations are due to <b>{top_reason}</b>. "
@@ -2024,37 +1944,10 @@ def render_ops_dashboard():
                                 ),
                                 unsafe_allow_html=True,
                             )
-                        else:
-                            st.info("No cancellations in the current filter selection.")
                     else:
-                        st.info("Cancellation reasons are not available in this dataset.")
-
-                with col_ca2:
-                    st.markdown("##### State-wise CLH split")
-                    state_donor_clh = (
-                        sess.groupby(["State", "Donor"])["Present/CLH"]
-                        .sum().reset_index()
-                        .rename(columns={"Present/CLH": "CLH"})
-                    )
-                    state_totals = state_donor_clh.groupby("State")["CLH"].sum().sort_values(ascending=True)
-                    state_order  = state_totals.index.tolist()
-
-                    fig_sclh = px.bar(
-                        state_donor_clh, x="CLH", y="State",
-                        color="Donor", barmode="stack", orientation="h",
-                        text="CLH",
-                        color_discrete_sequence=[D["blue"], D["teal"], D["purple"], D["amber"], D["gray"]],
-                        category_orders={"State": state_order},
-                    )
-                    fig_sclh.update_traces(
-                        texttemplate="%{text:,}", textposition="inside",
-                        hovertemplate="<b>%{y}</b> · %{fullData.name}<br>CLH: %{x:,}<extra></extra>",
-                    )
-                    _layout(fig_sclh, height=300, legend_bottom=True, margin=dict(l=0, r=0, t=10, b=50))
-                    fig_sclh.update_layout(xaxis_title="Child Learning Hours", yaxis_title="")
-                    fig_sclh.update_xaxes(showgrid=True, gridcolor=GRID)
-                    fig_sclh.update_yaxes(showgrid=False)
-                    st.plotly_chart(fig_sclh, use_container_width=True)
+                        st.info("No cancellations in the current filter selection.")
+                else:
+                    st.info("Cancellation reasons are not available in this dataset.")
 
                 st.markdown("---")
 
@@ -2292,691 +2185,3 @@ def render_ops_dashboard():
                 st.markdown("<br>", unsafe_allow_html=True)
                 st.markdown(
                     f"""<div style='text-align:center;color:#b2bec3;font-size:0.75em;
-                            padding:16px;border-top:1px solid #dee2e6;margin-top:8px;'>
-                        eVidyaloka Programme Impact Report &nbsp;·&nbsp; {period_label}
-                        &nbsp;·&nbsp; {total_centres} centres &nbsp;·&nbsp;
-                        {drm_total_vols} volunteers &nbsp;·&nbsp;
-                        {total_students:,} students &nbsp;·&nbsp;
-                        {total_clh_drm:,} child learning hours
-                    </div>""",
-                    unsafe_allow_html=True,
-                )
-
-    # ═════════════════════════════════════════════════════════════════════════
-    # TAB 5 — TOPIC & SUBTOPIC ANALYTICS (USES TOP REPORTING PERIOD)
-    # ═════════════════════════════════════════════════════════════════════════
-    with tab_top:
-        st.markdown("### 📑 Topic & SubTopic Analytics Dashboard")
-        st.caption(
-            f"Showing Topic & SubTopic coverage for **{period_label}** "
-            "(controlled by the Reporting Type & Period selector above)."
-        )
-
-        topic_df     = topic_data_raw.get("topic", pd.DataFrame())
-        cancelled_df = topic_data_raw.get("cancelled", pd.DataFrame())
-        offline_df   = topic_data_raw.get("offline", pd.DataFrame())
-        missing_m    = topic_data_raw.get("missing_months", [])
-
-        if missing_m and not topic_df.empty:
-            st.info(
-                "ℹ️ Topic workbooks were not found for: " + ", ".join(missing_m)
-            )
-
-        if topic_df.empty:
-            found_excel = discover_excel_files(DATA_DIR, exclude_vrm_drm=True)
-            st.error(
-                f"⚠️ No Topic & SubTopic workbook found for **{period_label}** in `{DATA_DIR}`."
-            )
-            if found_excel:
-                st.caption("Other Excel files currently detected in folder: " + ", ".join(f"`{f}`" for f in found_excel))
-        else:
-            def _find_topic_col(df_check, candidates):
-                lower_map = {c.lower().strip().replace(" ", "_"): c for c in df_check.columns}
-                for cand in candidates:
-                    key = cand.lower().strip().replace(" ", "_")
-                    if key in lower_map:
-                        return lower_map[key]
-                return None
-
-            state_col      = _find_topic_col(topic_df, ["state", "center_state"])
-            subject_col    = _find_topic_col(topic_df, ["subject", "subject_name"])
-            grade_col      = _find_topic_col(topic_df, ["grade", "class"])
-            topic_col      = _find_topic_col(topic_df, ["topic_name", "topic"])
-            subtopic_col   = _find_topic_col(topic_df, ["sub_topic_name", "subtopic_name", "sub_topic", "subtopic"])
-            center_id_col  = _find_topic_col(topic_df, ["center_id", "centre_id"])
-            center_nm_col  = _find_topic_col(topic_df, ["center_name", "centre_name", "center"])
-
-            # ── IN-TAB FILTERS ──────────────────────────────────────────────
-            with st.expander("📊 Topic Filters", expanded=True):
-                fc1, fc2, fc3 = st.columns(3)
-
-                with fc1:
-                    st_opts = sorted(topic_df[state_col].dropna().astype(str).unique()) if state_col else []
-                    t_state_filter = st.multiselect("State", st_opts, key="tab5_state")
-
-                state_df = (
-                    topic_df[topic_df[state_col].astype(str).isin(t_state_filter)]
-                    if t_state_filter and state_col else topic_df.copy()
-                )
-
-                with fc2:
-                    sub_opts = sorted(state_df[subject_col].dropna().astype(str).unique()) if subject_col else []
-                    t_subject_filter = st.multiselect("Subject", sub_opts, key="tab5_subject")
-
-                subject_df = (
-                    state_df[state_df[subject_col].astype(str).isin(t_subject_filter)]
-                    if t_subject_filter and subject_col else state_df.copy()
-                )
-
-                with fc3:
-                    grd_opts = sorted(subject_df[grade_col].dropna().astype(str).unique()) if grade_col else []
-                    t_grade_filter = st.multiselect("Grade", grd_opts, key="tab5_grade")
-
-                filtered_topic_df = (
-                    subject_df[subject_df[grade_col].astype(str).isin(t_grade_filter)]
-                    if t_grade_filter and grade_col else subject_df.copy()
-                )
-
-            # ── KPI METRICS ─────────────────────────────────────────────────
-            total_sessions   = len(filtered_topic_df)
-            unique_topics    = filtered_topic_df[topic_col].nunique() if topic_col else 0
-            unique_subtopics = filtered_topic_df[subtopic_col].nunique() if subtopic_col else 0
-            unique_centers   = (
-                filtered_topic_df[center_id_col].nunique() if center_id_col
-                else filtered_topic_df[center_nm_col].nunique() if center_nm_col
-                else 0
-            )
-
-            col1, col2, col3, col4 = st.columns(4)
-            col1.metric("Total Sessions", f"{total_sessions:,}")
-            col2.metric("Unique Topics", f"{unique_topics:,}")
-            col3.metric("Unique Subtopics", f"{unique_subtopics:,}")
-            col4.metric("Active Centers", f"{unique_centers:,}")
-
-            st.markdown("---")
-            top_tab1, top_tab2, top_tab3 = st.tabs([
-                "📋 Topic Analysis", "❌ Cancelled Sessions", "⏸️ Offline Sessions"
-            ])
-
-            with top_tab1:
-                if topic_col:
-                    st.subheader("Top Topics")
-                    topic_summary = (
-                        filtered_topic_df.groupby(topic_col).size()
-                        .reset_index(name="Sessions")
-                        .sort_values("Sessions", ascending=False).head(20)
-                    )
-                    fig = px.bar(
-                        topic_summary, x="Sessions", y=topic_col,
-                        orientation="h", title="Top 20 Topics"
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
-
-                if subtopic_col:
-                    st.subheader("Top Sub Topics")
-                    subtopic_summary = (
-                        filtered_topic_df.groupby(subtopic_col).size()
-                        .reset_index(name="Sessions")
-                        .sort_values("Sessions", ascending=False).head(20)
-                    )
-                    fig2 = px.bar(
-                        subtopic_summary, x="Sessions", y=subtopic_col,
-                        orientation="h", title="Top 20 Sub Topics"
-                    )
-                    st.plotly_chart(fig2, use_container_width=True)
-
-                if subject_col:
-                    st.subheader("Subject Distribution")
-                    subject_chart = filtered_topic_df.groupby(subject_col).size().reset_index(name="Count")
-                    fig3 = px.pie(subject_chart, names=subject_col, values="Count")
-                    st.plotly_chart(fig3, use_container_width=True)
-
-                if "Source Month" in filtered_topic_df.columns and filtered_topic_df["Source Month"].nunique() > 1:
-                    st.subheader("Sessions by Reporting Month")
-                    month_summary = filtered_topic_df.groupby("Source Month").size().reset_index(name="Sessions")
-                    fig_month = px.bar(month_summary, x="Source Month", y="Sessions", title="Topic Sessions by Month")
-                    st.plotly_chart(fig_month, use_container_width=True)
-
-            with top_tab2:
-                st.subheader("Cancelled Session Analysis")
-                if not cancelled_df.empty:
-                    st.metric("Total Cancelled Sessions", f"{len(cancelled_df):,}")
-                    cancel_reason_col = _find_topic_col(cancelled_df, ["cancel_reason", "reason"])
-                    if cancel_reason_col:
-                        cancel_chart = (
-                            cancelled_df.groupby(cancel_reason_col).size()
-                            .reset_index(name="Count")
-                            .sort_values("Count", ascending=False).head(15)
-                        )
-                        fig4 = px.bar(
-                            cancel_chart, x="Count", y=cancel_reason_col,
-                            orientation="h", title="Cancellation Reasons"
-                        )
-                        st.plotly_chart(fig4, use_container_width=True)
-                    canc_state_col = _find_topic_col(cancelled_df, ["state", "center_state"])
-                    if canc_state_col:
-                        state_cancel = (
-                            cancelled_df.groupby(canc_state_col).size()
-                            .reset_index(name="Count")
-                            .sort_values("Count", ascending=False)
-                        )
-                        fig5 = px.bar(
-                            state_cancel, x=canc_state_col, y="Count",
-                            title="Cancelled Sessions by State"
-                        )
-                        st.plotly_chart(fig5, use_container_width=True)
-                else:
-                    st.info("No cancelled sessions data found in the selected workbook(s).")
-
-            with top_tab3:
-                st.subheader("Offline Session Analysis")
-                if not offline_df.empty:
-                    st.metric("Total Offline Sessions", f"{len(offline_df):,}")
-                    offline_reason_col = _find_topic_col(offline_df, ["offline_reason", "reason"])
-                    if offline_reason_col:
-                        offline_reason = (
-                            offline_df.groupby(offline_reason_col).size()
-                            .reset_index(name="Count")
-                            .sort_values("Count", ascending=False)
-                        )
-                        fig6 = px.bar(
-                            offline_reason, x="Count", y=offline_reason_col,
-                            orientation="h", title="Offline Reasons"
-                        )
-                        st.plotly_chart(fig6, use_container_width=True)
-                    off_state_col = _find_topic_col(offline_df, ["state", "center_state"])
-                    if off_state_col:
-                        state_offline = (
-                            offline_df.groupby(off_state_col).size()
-                            .reset_index(name="Count")
-                            .sort_values("Count", ascending=False)
-                        )
-                        fig7 = px.bar(
-                            state_offline, x=off_state_col, y="Count",
-                            title="Offline Sessions by State"
-                        )
-                        st.plotly_chart(fig7, use_container_width=True)
-                else:
-                    st.info("No offline sessions data found in the selected workbook(s).")
-
-            st.markdown("---")
-            period_slug = re.sub(r"[^A-Za-z0-9]+", "_", period_label).strip("_")
-            st.download_button(
-                "📥 Download Filtered Topic Data",
-                filtered_topic_df.to_csv(index=False),
-                file_name=f"filtered_topic_data_{period_slug}.csv",
-                mime="text/csv",
-                key="download_topic_csv",
-            )
-
-    # ═════════════════════════════════════════════════════════════════════════
-   # ═════════════════════════════════════════════════════════════════════════
-    # TAB 6 — BASELINE ONLY METRICS (R.I.S.E. EDITION)
-    # ═════════════════════════════════════════════════════════════════════════
-  # ═════════════════════════════════════════════════════════════════════════
-    # TAB 6 — BASELINE ONLY METRICS (R.I.S.E. EDITION)
-    # ═════════════════════════════════════════════════════════════════════════
-    with tab_bl:
-        st.markdown("### 🎯 Baseline-Only Impact Metrics")
-        st.caption(
-            "Select Baseline workbook(s), state(s), subject(s), and grade(s) from the application folder. "
-            "Evaluates Baseline performance using the R.I.S.E. framework (Reviving, Initiating, Shaping, Evolving)."
-        )
-
-        RISE_COLORS = {
-            "Reviving":   "#f27c48",
-            "Initiating": "#0094c9",
-            "Shaping":    "#00964d",
-            "Evolving":   "#ed1c2d",
-        }
-        RISE_ORDER = ["Reviving", "Initiating", "Shaping", "Evolving"]
-
-        bl_files_map = discover_baseline_files(DATA_DIR)
-
-        if not bl_files_map:
-            st.warning(
-                f"⚠️ No Baseline Excel files found in `{DATA_DIR}`. "
-                "Add files containing `BL` or `Baseline` in the filename (e.g., `BL-Data-1Jun-26Oct26.xlsx`)."
-            )
-        else:
-            def _pick_col(df_check, candidates):
-                lower_map = {c.lower().strip(): c for c in df_check.columns}
-                for cand in candidates:
-                    if cand.lower() in lower_map:
-                        return lower_map[cand.lower()]
-                return None
-
-            bl_file_names = list(bl_files_map.keys())
-            default_bl_files = (
-                [f for f in bl_file_names if "1jun" in f.lower() or "bl-data" in f.lower()]
-                or [bl_file_names[0]]
-            )
-
-            # ── 4-Column Filter Bar: Workbook | State | Subject | Grade ──────
-            flt_col1, flt_col2, flt_col3, flt_col4 = st.columns(4)
-
-            with flt_col1:
-                selected_bl_files = st.multiselect(
-                    "📂 Select Baseline Workbook(s)",
-                    options=bl_file_names,
-                    default=default_bl_files,
-                    key="bl_selected_files",
-                    placeholder="Select workbook(s)…",
-                )
-
-            if not selected_bl_files:
-                st.info("👆 Select at least one Baseline workbook above to view metrics.")
-            else:
-                bl_frames = []
-                for fname in selected_bl_files:
-                    df_part = load_baseline_workbook(bl_files_map[fname])
-                    if not df_part.empty:
-                        df_part = df_part.copy()
-                        df_part["_source_file"] = fname
-                        bl_frames.append(df_part)
-
-                bl_raw = pd.concat(bl_frames, ignore_index=True) if bl_frames else pd.DataFrame()
-
-                if bl_raw.empty:
-                    st.error("⚠️ The selected Baseline workbook(s) are empty.")
-                else:
-                    col_state   = _pick_col(bl_raw, ["State", "Center State", "Centre State"])
-                    col_subject = _pick_col(bl_raw, ["Subject", "Subject Name"])
-                    col_grade   = _pick_col(bl_raw, ["Grade", "Class", "Std", "Standard"])
-
-                    # Normalise State, Subject & Grade text for clean filtering
-                    if col_state:
-                        bl_raw[col_state] = (
-                            bl_raw[col_state].astype(str)
-                            .str.replace("\u00ac\u00a0", " ", regex=False)
-                            .str.replace("\u00a0", " ", regex=False)
-                            .str.replace(r"\s+", " ", regex=True)
-                            .str.strip()
-                            .replace({"nan": "Unknown", "": "Unknown"})
-                        )
-                    if col_subject:
-                        bl_raw[col_subject] = (
-                            bl_raw[col_subject].astype(str).str.strip()
-                            .replace({"nan": "Unknown", "": "Unknown"})
-                        )
-                    if col_grade:
-                        bl_raw[col_grade] = (
-                            bl_raw[col_grade].astype(str)
-                            .str.replace(r"\.0$", "", regex=True)
-                            .str.strip()
-                            .replace({"nan": "Unknown", "": "Unknown"})
-                        )
-
-                    # Filter 2: State
-                    with flt_col2:
-                        if col_state:
-                            available_bl_states = sorted(bl_raw[col_state].dropna().unique())
-                            selected_bl_states = st.multiselect(
-                                "🗺️ Select State(s)",
-                                options=available_bl_states,
-                                default=available_bl_states,
-                                key="bl_manual_states",
-                                placeholder="Select state(s)…",
-                            )
-                        else:
-                            selected_bl_states = []
-
-                    bl_step1 = (
-                        bl_raw[bl_raw[col_state].isin(selected_bl_states)].copy()
-                        if (col_state and selected_bl_states)
-                        else (pd.DataFrame() if col_state else bl_raw.copy())
-                    )
-
-                    # Filter 3: Subject (cascades from State)
-                    with flt_col3:
-                        if col_subject and not bl_step1.empty:
-                            available_bl_subjects = sorted(bl_step1[col_subject].dropna().unique())
-                            selected_bl_subjects = st.multiselect(
-                                "📚 Select Subject(s)",
-                                options=available_bl_subjects,
-                                default=available_bl_subjects,
-                                key="bl_manual_subjects",
-                                placeholder="Select subject(s)…",
-                            )
-                        else:
-                            selected_bl_subjects = []
-
-                    bl_step2 = (
-                        bl_step1[bl_step1[col_subject].isin(selected_bl_subjects)].copy()
-                        if (col_subject and selected_bl_subjects)
-                        else (pd.DataFrame() if col_subject else bl_step1.copy())
-                    )
-
-                    # Filter 4: Grade (cascades from State & Subject, sorted numerically)
-                    with flt_col4:
-                        if col_grade and not bl_step2.empty:
-                            available_bl_grades = sorted(
-                                bl_step2[col_grade].dropna().unique(),
-                                key=lambda x: int(x) if str(x).isdigit() else 99,
-                            )
-                            selected_bl_grades = st.multiselect(
-                                "🎓 Select Grade(s)",
-                                options=available_bl_grades,
-                                default=available_bl_grades,
-                                key="bl_manual_grades",
-                                placeholder="Select grade(s)…",
-                            )
-                        else:
-                            selected_bl_grades = []
-
-                    if col_state and not selected_bl_states:
-                        st.warning("⚠️ Please select at least one state to display Baseline metrics.")
-                    elif col_subject and not selected_bl_subjects:
-                        st.warning("⚠️ Please select at least one subject to display Baseline metrics.")
-                    elif col_grade and not selected_bl_grades:
-                        st.warning("⚠️ Please select at least one grade to display Baseline metrics.")
-                    else:
-                        bl_raw = bl_step2
-                        if col_grade:
-                            bl_raw = bl_raw[bl_raw[col_grade].isin(selected_bl_grades)].copy()
-
-                        # ── Resolve Score & Obtained Marks ───────────────────
-                        col_score = _pick_col(bl_raw, [
-                            "Baseline%", "Baseline %", "BL%", "BL %",
-                            "Baseline Score", "Score%", "Score %",
-                            "Percentage", "Marks %"
-                        ])
-                        col_total_marks = _pick_col(bl_raw, [
-                            "Total Marks", "Maximum Marks", "Max Marks",
-                            "Total Score", "Maximum Score"
-                        ])
-                        col_obtained_marks = _pick_col(bl_raw, [
-                            "Obtained Marks", "Marks Obtained",
-                            "Marks Scored", "Obtained Score", "Score Obtained"
-                        ])
-
-                        if col_score is None:
-                            if col_total_marks and col_obtained_marks:
-                                total_marks = pd.to_numeric(bl_raw[col_total_marks], errors="coerce")
-                                obtained_marks = pd.to_numeric(bl_raw[col_obtained_marks], errors="coerce")
-                                bl_raw["Baseline %"] = (
-                                    obtained_marks.div(total_marks.where(total_marks > 0)) * 100
-                                )
-                                col_score = "Baseline %"
-                            else:
-                                st.error(
-                                    "Could not identify Baseline percentage or "
-                                    "Total Marks and Obtained Marks columns."
-                                )
-                                st.write("Available columns:", bl_raw.columns.tolist())
-                                st.stop()
-
-                        bl_raw[col_score] = pd.to_numeric(bl_raw[col_score], errors="coerce")
-                        bl_raw = bl_raw.dropna(subset=[col_score])
-
-                        if bl_raw.empty:
-                            st.error("⚠️ No valid numeric Baseline scores found for the selected filters.")
-                        else:
-                            col_student = _pick_col(bl_raw, ["Student ID", "Student Name", "Child ID", "Learner ID", "Name"])
-                            col_center  = _pick_col(bl_raw, ["Center Name", "Centre Name", "Center", "Centre", "School"])
-                            col_gender  = _pick_col(bl_raw, ["Gender", "Sex"])
-                            col_cat     = _pick_col(bl_raw, ["Category", "Rubrics", "RISE", "R.I.S.E"])
-
-                            bl_df = bl_raw.copy()
-                            bl_df["_score"] = bl_df[col_score]
-
-                            # ── Resolve R.I.S.E. Category (Matches app.py) ───
-                            def _auto_rise(pct_series: pd.Series) -> pd.Series:
-                                return pd.cut(
-                                    pct_series.fillna(0),
-                                    bins=[-1, 25, 50, 75, 101],
-                                    labels=RISE_ORDER,
-                                ).astype(str)
-
-                            if col_cat:
-                                bl_df["RISE_Category"] = bl_df[col_cat].astype(str).str.strip().str.title()
-                                invalid_mask = ~bl_df["RISE_Category"].isin(RISE_ORDER)
-                                if invalid_mask.any():
-                                    bl_df.loc[invalid_mask, "RISE_Category"] = _auto_rise(
-                                        bl_df.loc[invalid_mask, "_score"]
-                                    )
-                            else:
-                                bl_df["RISE_Category"] = _auto_rise(bl_df["_score"])
-
-                            bl_df["RISE_Category"] = pd.Categorical(
-                                bl_df["RISE_Category"], categories=RISE_ORDER, ordered=True
-                            )
-
-                            # ── BL Score Mean Calculation (Matches app.py) ───
-                            if col_obtained_marks:
-                                bl_df["_obtained"] = pd.to_numeric(bl_df[col_obtained_marks], errors="coerce")
-                                bl_mean_val = bl_df["_obtained"].mean()
-                                bl_mean_display = f"{bl_mean_val:.2f}" if pd.notna(bl_mean_val) else f"{bl_df['_score'].mean():.1f}%"
-                                bl_mean_sub = "obtained marks mean"
-                            else:
-                                bl_mean_display = f"{bl_df['_score'].mean():.1f}%"
-                                bl_mean_sub = "percentage mean"
-
-                            # ── KPI Strip (Retaining BL Score Mean) ──────────
-                            n_assessed   = bl_df[col_student].nunique() if col_student else len(bl_df)
-                            evolving_pct = (bl_df["RISE_Category"] == "Evolving").mean() * 100
-                            reviving_pct = (bl_df["RISE_Category"] == "Reviving").mean() * 100
-                            n_centres    = bl_df[col_center].nunique() if col_center else 0
-
-                            k1, k2, k3, k4, k5 = st.columns(5)
-                            k1.markdown(_kpi("Students Assessed", f"{n_assessed:,}",    P["teal"],   f"{n_centres} centres" if col_center else "total rows"), unsafe_allow_html=True)
-                            k2.markdown(_kpi("BL Score Mean",     bl_mean_display,      P["violet"], bl_mean_sub), unsafe_allow_html=True)
-                            k3.markdown(_kpi("Evolving Share",    f"{evolving_pct:.1f}%", RISE_COLORS["Evolving"], "highest tier"), unsafe_allow_html=True)
-                            k4.markdown(_kpi("Reviving Share",    f"{reviving_pct:.1f}%", RISE_COLORS["Reviving"], "needs foundational support"), unsafe_allow_html=True)
-                            k5.markdown(_kpi("Total Assessments", f"{len(bl_df):,}",     P["amber"],  "subject-student tests"), unsafe_allow_html=True)
-
-                            st.markdown("---")
-
-                            # ── Row 1: R.I.S.E. Category Shift Pie + Overall Baseline R.I.S.E. Bar ──
-                            rise_summary = (
-                                bl_df["RISE_Category"]
-                                .value_counts()
-                                .reindex(RISE_ORDER, fill_value=0)
-                                .reset_index()
-                            )
-                            rise_summary.columns = ["Category", "Count"]
-                            total_rise = rise_summary["Count"].sum()
-                            rise_summary["Pct"] = (
-                                (rise_summary["Count"] / total_rise * 100) if total_rise > 0 else 0.0
-                            )
-
-                            c1, c2 = st.columns(2)
-
-                            with c1:
-                                st.markdown("##### 🧬 R.I.S.E. Category Shift (Baseline Share)")
-                                fig_rise_pie = px.pie(
-                                    rise_summary,
-                                    names="Category",
-                                    values="Count",
-                                    hole=0.45,
-                                    color="Category",
-                                    color_discrete_map=RISE_COLORS,
-                                    category_orders={"Category": RISE_ORDER},
-                                )
-                                fig_rise_pie.update_traces(
-                                    textposition="outside",
-                                    texttemplate="<b>%{label}</b><br>%{percent:.1%} (%{value:,})",
-                                    hovertemplate="<b>%{label}</b><br>Students: %{value:,}<br>Share: %{percent:.1%}<extra></extra>",
-                                )
-                                fig_rise_pie.update_layout(
-                                    height=350,
-                                    showlegend=True,
-                                    legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="center", x=0.5, title=""),
-                                    plot_bgcolor=BG,
-                                    paper_bgcolor=BG,
-                                    margin=dict(l=10, r=10, t=30, b=30),
-                                )
-                                st.plotly_chart(fig_rise_pie, use_container_width=True)
-
-                            with c2:
-                                st.markdown("##### 📊 Baseline R.I.S.E. (Reviving, Initiating, Shaping, Evolving)")
-                                fig_rise_bar = px.bar(
-                                    rise_summary,
-                                    x="Category",
-                                    y="Pct",
-                                    color="Category",
-                                    color_discrete_map=RISE_COLORS,
-                                    text=rise_summary.apply(
-                                        lambda r: f"{r['Pct']:.1f}% ({int(r['Count']):,})", axis=1
-                                    ),
-                                    category_orders={"Category": RISE_ORDER},
-                                )
-                                fig_rise_bar.update_traces(
-                                    textposition="outside",
-                                    marker_line_width=0,
-                                    hovertemplate="<b>%{x}</b><br>Share: %{y:.1f}%<extra></extra>",
-                                )
-                                _layout(fig_rise_bar, height=350, margin=dict(l=0, r=0, t=30, b=10))
-                                fig_rise_bar.update_layout(
-                                    showlegend=False,
-                                    xaxis_title="R.I.S.E. Category",
-                                    yaxis=dict(range=[0, max(rise_summary["Pct"].max() * 1.2, 10)], title="% of Assessments"),
-                                )
-                                st.plotly_chart(fig_rise_bar, use_container_width=True)
-
-                            # ── Row 2: Baseline R.I.S.E by Grade (Screenshot) + State-wise R.I.S.E. Composition ──
-                            if col_grade or col_state:
-                                st.markdown("---")
-                                c3, c4 = st.columns(2)
-
-                                with c3:
-                                    if col_grade:
-                                        st.markdown("##### 📚 Baseline R.I.S.E by Grade")
-                                        grade_order = sorted(
-                                            bl_df[col_grade].dropna().unique(),
-                                            key=lambda x: int(x) if str(x).isdigit() else 99,
-                                        )
-                                        g_rise = (
-                                            bl_df.groupby([col_grade, "RISE_Category"], observed=False)
-                                            .size()
-                                            .reset_index(name="Count")
-                                        )
-                                        g_rise["Pct"] = g_rise.groupby(col_grade)["Count"].transform(
-                                            lambda x: (x / x.sum() * 100) if x.sum() > 0 else 0.0
-                                        )
-                                        fig_g_rise = px.bar(
-                                            g_rise,
-                                            x=col_grade,
-                                            y="Pct",
-                                            color="RISE_Category",
-                                            color_discrete_map=RISE_COLORS,
-                                            text=g_rise["Pct"].apply(lambda x: f"{x:.1f}%" if x > 5 else ""),
-                                            category_orders={
-                                                "RISE_Category": RISE_ORDER,
-                                                col_grade: grade_order,
-                                            },
-                                        )
-                                        fig_g_rise.update_traces(
-                                            textposition="inside",
-                                            insidetextanchor="middle",
-                                            hovertemplate="<b>Grade %{x}</b> · %{fullData.name}<br>Share: %{y:.1f}%<extra></extra>",
-                                        )
-                                        _layout(fig_g_rise, height=380, legend_bottom=True, margin=dict(l=0, r=0, t=20, b=60))
-                                        fig_g_rise.update_layout(
-                                            barmode="stack",
-                                            xaxis_title="Grade",
-                                            yaxis=dict(range=[0, 102], title="% of Students"),
-                                        )
-                                        st.plotly_chart(fig_g_rise, use_container_width=True)
-
-                                with c4:
-                                    if col_state:
-                                        st.markdown("##### 🗺️ State-wise R.I.S.E. Composition")
-                                        st_rise = (
-                                            bl_df.groupby([col_state, "RISE_Category"], observed=False)
-                                            .size()
-                                            .reset_index(name="Count")
-                                        )
-                                        st_rise["Pct"] = st_rise.groupby(col_state)["Count"].transform(
-                                            lambda x: (x / x.sum() * 100) if x.sum() > 0 else 0.0
-                                        )
-                                        state_order = sorted(bl_df[col_state].dropna().unique())
-                                        fig_st_rise = px.bar(
-                                            st_rise,
-                                            x=col_state,
-                                            y="Pct",
-                                            color="RISE_Category",
-                                            color_discrete_map=RISE_COLORS,
-                                            text=st_rise["Pct"].apply(lambda x: f"{x:.1f}%" if x > 5 else ""),
-                                            category_orders={
-                                                "RISE_Category": RISE_ORDER,
-                                                col_state: state_order,
-                                            },
-                                        )
-                                        fig_st_rise.update_traces(
-                                            textposition="inside",
-                                            insidetextanchor="middle",
-                                            hovertemplate="<b>%{x}</b> · %{fullData.name}<br>Share: %{y:.1f}%<extra></extra>",
-                                        )
-                                        _layout(fig_st_rise, height=380, legend_bottom=True, margin=dict(l=0, r=0, t=20, b=60))
-                                        fig_st_rise.update_layout(
-                                            barmode="stack",
-                                            xaxis_title="State",
-                                            yaxis=dict(range=[0, 102], title="R.I.S.E. (% of Students)"),
-                                        )
-                                        st.plotly_chart(fig_st_rise, use_container_width=True)
-
-                            # ── Row 3: Gender Comparison by Subject (If Available) ──
-                            if col_gender and col_subject:
-                                st.markdown("---")
-                                st.markdown("##### 🚻 Gender Comparison by Subject (Mean Baseline %)")
-                                gen_bl = bl_df.groupby([col_subject, col_gender])["_score"].mean().reset_index()
-                                fig_gen_bl = px.bar(
-                                    gen_bl, x=col_subject, y="_score", color=col_gender,
-                                    barmode="group", text_auto=".1f",
-                                    color_discrete_map={
-                                        "Male": P["teal"], "Female": P["coral"],
-                                        "Boys": P["teal"], "Girls": P["coral"],
-                                        "Boy": P["teal"],  "Girl": P["coral"],
-                                    },
-                                )
-                                _layout(fig_gen_bl, height=300, legend_bottom=True)
-                                fig_gen_bl.update_layout(
-                                    yaxis=dict(range=[0, 105], title="Avg BL %"),
-                                    xaxis_title="",
-                                )
-                                st.plotly_chart(fig_gen_bl, use_container_width=True)
-
-                            # ── Priority Centres Table (R.I.S.E. Breakdown) ──
-                            if col_center:
-                                st.markdown("---")
-                                st.markdown("##### 🏫 Centre Baseline Leaderboard (Lowest to Highest — Priority Support)")
-                                ctr_grp_cols = (
-                                    [col_center]
-                                    + ([col_state] if col_state else [])
-                                    + ([col_grade] if col_grade else [])
-                                    + ([col_subject] if col_subject else [])
-                                )
-                                ctr_bl = (
-                                    bl_df.groupby(ctr_grp_cols, dropna=False).agg(
-                                        Assessments=("RISE_Category", "count"),
-                                        Reviving=("RISE_Category", lambda s: (s == "Reviving").mean() * 100),
-                                        Initiating=("RISE_Category", lambda s: (s == "Initiating").mean() * 100),
-                                        Shaping=("RISE_Category", lambda s: (s == "Shaping").mean() * 100),
-                                        Evolving=("RISE_Category", lambda s: (s == "Evolving").mean() * 100),
-                                    ).reset_index()
-                                    .sort_values(
-                                        by=["Reviving", "Initiating", "Shaping", "Evolving"],
-                                        ascending=[False, False, True, True],
-                                    )
-                                )
-                                st.dataframe(
-                                    ctr_bl,
-                                    use_container_width=True,
-                                    hide_index=True,
-                                    height=400,
-                                    column_config={
-                                        "Reviving": st.column_config.NumberColumn(
-                                            "Reviving %", format="%.1f%%"
-                                        ),
-                                        "Initiating": st.column_config.NumberColumn(
-                                            "Initiating %", format="%.1f%%"
-                                        ),
-                                        "Shaping": st.column_config.NumberColumn(
-                                            "Shaping %", format="%.1f%%"
-                                        ),
-                                        "Evolving": st.column_config.NumberColumn(
-                                            "Evolving %", format="%.1f%%"
-                                        ),
-                                    },
-                                )
