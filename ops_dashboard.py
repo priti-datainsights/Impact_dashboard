@@ -2182,6 +2182,269 @@ def render_ops_dashboard():
                     },
                 )
 
+
                 st.markdown("<br>", unsafe_allow_html=True)
                 st.markdown(
                     f"""<div style='text-align:center;color:#b2bec3;font-size:0.75em;
+                        border-top:1px solid #e9ecef;padding-top:12px;margin-top:8px;'>
+                        eVidyaloka Programme Impact Report &nbsp;·&nbsp; {period_label}
+                        &nbsp;·&nbsp; {total_centres} Active Centres &nbsp;·&nbsp; {total_sessions:,} Sessions
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # TAB 5 — TOPIC & SUBTOPIC
+    # ═════════════════════════════════════════════════════════════════════════
+    with tab_top:
+        df_topic = topic_data_raw.get("topic", pd.DataFrame())
+        df_canc  = topic_data_raw.get("cancelled", pd.DataFrame())
+        df_off   = topic_data_raw.get("offline", pd.DataFrame())
+        matched_m = topic_data_raw.get("matched_months", [])
+        missing_m = topic_data_raw.get("missing_months", [])
+
+        if matched_m:
+            st.caption(f"Loaded Topic & SubTopic workbooks for: **{', '.join(matched_m)}**")
+        if missing_m:
+            st.warning(f"No Topic workbook found for: {', '.join(missing_m)}")
+
+        if df_topic.empty and df_canc.empty and df_off.empty:
+            st.info(
+                f"📑 No Topic & SubTopic workbook found for **{period_label}**. "
+                f"Place files named like `Topic_April_2026.xlsx` in `{DATA_DIR}`."
+            )
+        else:
+            def _pick_col(frame: pd.DataFrame, candidates: tuple[str, ...]):
+                norm_map = {
+                    re.sub(r"[^a-z0-9]+", "", str(c).lower()): c
+                    for c in frame.columns
+                }
+                for cand in candidates:
+                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
+                    if key in norm_map:
+                        return norm_map[key]
+                for cand in candidates:
+                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
+                    for k, orig in norm_map.items():
+                        if key in k:
+                            return orig
+                return None
+
+            col_subj   = _pick_col(df_topic, ("Subject", "Course"))
+            col_grade  = _pick_col(df_topic, ("Grade", "Class"))
+            col_topic  = _pick_col(df_topic, ("Topic", "Topic Name", "Chapter"))
+            col_subtop = _pick_col(df_topic, ("SubTopic", "Sub Topic", "Sub-Topic", "Subtopic Name"))
+            col_state  = _pick_col(df_topic, ("State", "Center State", "Centre State"))
+            col_center = _pick_col(df_topic, ("Center Name", "Centre Name", "Center", "School"))
+
+            ft = df_topic.copy()
+            fcols = st.columns(3)
+            if col_subj and not ft.empty:
+                subj_opts = sorted(ft[col_subj].dropna().astype(str).unique())
+                sel_t_subj = fcols[0].multiselect("Subject", subj_opts, default=subj_opts, key="top_subj")
+                if sel_t_subj:
+                    ft = ft[ft[col_subj].astype(str).isin(sel_t_subj)]
+            if col_grade and not ft.empty:
+                grade_opts = sorted(ft[col_grade].dropna().astype(str).unique())
+                sel_t_grade = fcols[1].multiselect("Grade", grade_opts, default=grade_opts, key="top_grade")
+                if sel_t_grade:
+                    ft = ft[ft[col_grade].astype(str).isin(sel_t_grade)]
+            if col_state and not ft.empty:
+                state_opts = sorted(ft[col_state].dropna().astype(str).unique())
+                sel_t_state = fcols[2].multiselect("State", state_opts, default=state_opts, key="top_state")
+                if sel_t_state:
+                    ft = ft[ft[col_state].astype(str).isin(sel_t_state)]
+
+            tk1, tk2, tk3, tk4, tk5 = st.columns(5)
+            tk1.markdown(_kpi("Topic Records",   f"{len(ft):,}", P["teal"], "filtered rows"), unsafe_allow_html=True)
+            tk2.markdown(_kpi("Unique Topics",   f"{ft[col_topic].nunique() if col_topic and not ft.empty else 0:,}", P["green"], "distinct topics"), unsafe_allow_html=True)
+            tk3.markdown(_kpi("Unique SubTopics",f"{ft[col_subtop].nunique() if col_subtop and not ft.empty else 0:,}", P["violet"], "distinct subtopics"), unsafe_allow_html=True)
+            tk4.markdown(_kpi("Cancelled Sheet", f"{len(df_canc):,}", P["coral"], "cancelled records"), unsafe_allow_html=True)
+            tk5.markdown(_kpi("Offline Sheet",   f"{len(df_off):,}", P["amber"], "offline records"), unsafe_allow_html=True)
+
+            st.markdown("---")
+
+            if not ft.empty:
+                tc1, tc2 = st.columns(2)
+                with tc1:
+                    if col_topic:
+                        st.markdown("##### Top 15 Topics Covered")
+                        top_topics = (
+                            ft[col_topic].dropna().astype(str).value_counts()
+                            .head(15).reset_index()
+                        )
+                        top_topics.columns = ["Topic", "Count"]
+                        top_topics = top_topics.sort_values("Count", ascending=True)
+                        fig_tt = px.bar(
+                            top_topics, x="Count", y="Topic",
+                            orientation="h", text="Count",
+                            color="Count", color_continuous_scale=[P["sky"], P["teal"]],
+                        )
+                        fig_tt.update_traces(textposition="outside", marker_line_width=0)
+                        fig_tt.update_coloraxes(showscale=False)
+                        _layout(fig_tt, height=max(320, len(top_topics) * 28), margin=dict(l=0, r=50, t=10, b=0))
+                        fig_tt.update_layout(xaxis_title="Sessions / Records", yaxis_title="")
+                        fig_tt.update_xaxes(showgrid=True, gridcolor=GRID)
+                        fig_tt.update_yaxes(showgrid=False)
+                        st.plotly_chart(fig_tt, use_container_width=True)
+                with tc2:
+                    if col_subj:
+                        st.markdown("##### Records by Subject")
+                        subj_cnt = (
+                            ft[col_subj].dropna().astype(str).value_counts().reset_index()
+                        )
+                        subj_cnt.columns = ["Subject", "Count"]
+                        subj_cnt = subj_cnt.sort_values("Count", ascending=True)
+                        fig_ts = px.bar(
+                            subj_cnt, x="Count", y="Subject",
+                            orientation="h", text="Count",
+                            color="Count", color_continuous_scale=[P["mint"], P["green"]],
+                        )
+                        fig_ts.update_traces(textposition="outside", marker_line_width=0)
+                        fig_ts.update_coloraxes(showscale=False)
+                        _layout(fig_ts, height=max(320, len(subj_cnt) * 32), margin=dict(l=0, r=50, t=10, b=0))
+                        fig_ts.update_layout(xaxis_title="Records", yaxis_title="")
+                        fig_ts.update_xaxes(showgrid=True, gridcolor=GRID)
+                        fig_ts.update_yaxes(showgrid=False)
+                        st.plotly_chart(fig_ts, use_container_width=True)
+
+                st.markdown("##### Topic & SubTopic Data")
+                st.dataframe(ft, use_container_width=True, hide_index=True, height=380)
+
+            if not df_canc.empty:
+                with st.expander(f"❌ Cancelled Sessions Sheet ({len(df_canc):,} rows)"):
+                    st.dataframe(df_canc, use_container_width=True, hide_index=True, height=300)
+
+            if not df_off.empty:
+                with st.expander(f"🟡 Offline Sessions Sheet ({len(df_off):,} rows)"):
+                    st.dataframe(df_off, use_container_width=True, hide_index=True, height=300)
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # TAB 6 — BASELINE ONLY
+    # ═════════════════════════════════════════════════════════════════════════
+    with tab_bl:
+        bl_files = discover_baseline_files(DATA_DIR)
+
+        if not bl_files:
+            st.info(
+                f"🎯 No Baseline-only workbook found in `{DATA_DIR}` "
+                "(expected filenames starting with `BL` or `Baseline`, excluding combined Endline files)."
+            )
+            uploaded_bl = st.file_uploader(
+                "Upload a Baseline Excel workbook (.xlsx)",
+                type=["xlsx", "xls"],
+                key="bl_upload",
+            )
+            if uploaded_bl is not None:
+                df_bl = pd.read_excel(uploaded_bl)
+                df_bl.columns = df_bl.columns.str.strip()
+                bl_label = uploaded_bl.name
+            else:
+                df_bl = pd.DataFrame()
+                bl_label = ""
+        else:
+            bl_names = list(bl_files.keys())
+            sel_bl_file = st.selectbox(
+                "📄 Select Baseline Workbook",
+                options=bl_names,
+                index=len(bl_names) - 1,
+                key="bl_file_select",
+            )
+            bl_label = sel_bl_file
+            with st.spinner(f"Loading {sel_bl_file}…"):
+                df_bl = load_baseline_workbook(bl_files[sel_bl_file])
+
+        if not df_bl.empty:
+            def _pick_bl_col(frame: pd.DataFrame, candidates: tuple[str, ...]):
+                norm_map = {
+                    re.sub(r"[^a-z0-9]+", "", str(c).lower()): c
+                    for c in frame.columns
+                }
+                for cand in candidates:
+                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
+                    if key in norm_map:
+                        return norm_map[key]
+                for cand in candidates:
+                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
+                    for k, orig in norm_map.items():
+                        if key in k:
+                            return orig
+                return None
+
+            bl_state   = _pick_bl_col(df_bl, ("State", "Center State", "Centre State"))
+            bl_center  = _pick_bl_col(df_bl, ("Center Name", "Centre Name", "Center", "School"))
+            bl_subject = _pick_bl_col(df_bl, ("Subject", "Course"))
+            bl_grade   = _pick_bl_col(df_bl, ("Grade", "Class"))
+            bl_score   = _pick_bl_col(df_bl, ("Percentage", "Score %", "Baseline %", "BL %", "BL Score", "Baseline Score", "Score", "Marks"))
+            bl_student = _pick_bl_col(df_bl, ("Student ID", "Student Name", "Student"))
+
+            fbl = df_bl.copy()
+            bf1, bf2, bf3 = st.columns(3)
+            if bl_state:
+                opts = sorted(fbl[bl_state].dropna().astype(str).unique())
+                sel = bf1.multiselect("State", opts, default=opts, key="bl_state_flt")
+                if sel:
+                    fbl = fbl[fbl[bl_state].astype(str).isin(sel)]
+            if bl_subject:
+                opts = sorted(fbl[bl_subject].dropna().astype(str).unique())
+                sel = bf2.multiselect("Subject", opts, default=opts, key="bl_subj_flt")
+                if sel:
+                    fbl = fbl[fbl[bl_subject].astype(str).isin(sel)]
+            if bl_grade:
+                opts = sorted(fbl[bl_grade].dropna().astype(str).unique())
+                sel = bf3.multiselect("Grade", opts, default=opts, key="bl_grade_flt")
+                if sel:
+                    fbl = fbl[fbl[bl_grade].astype(str).isin(sel)]
+
+            if bl_score:
+                fbl[bl_score] = pd.to_numeric(fbl[bl_score], errors="coerce")
+                avg_bl_score = fbl[bl_score].mean()
+                avg_bl_str = f"{avg_bl_score:.1f}" if pd.notna(avg_bl_score) else "N/A"
+            else:
+                avg_bl_str = "N/A"
+
+            bk1, bk2, bk3, bk4 = st.columns(4)
+            bk1.markdown(_kpi("Total Records",  f"{len(fbl):,}", P["teal"], bl_label), unsafe_allow_html=True)
+            bk2.markdown(_kpi("Unique Students",f"{fbl[bl_student].nunique() if bl_student else len(fbl):,}", P["green"], "assessed"), unsafe_allow_html=True)
+            bk3.markdown(_kpi("Centres",        f"{fbl[bl_center].nunique() if bl_center else 0:,}", P["violet"], "unique centres"), unsafe_allow_html=True)
+            bk4.markdown(_kpi(f"Avg {bl_score or 'Score'}", avg_bl_str, P["orange"], "baseline average"), unsafe_allow_html=True)
+
+            st.markdown("---")
+
+            if bl_score and fbl[bl_score].notna().any():
+                bc1, bc2 = st.columns(2)
+                with bc1:
+                    st.markdown(f"##### Baseline {bl_score} Distribution")
+                    fig_bl_hist = px.histogram(
+                        fbl.dropna(subset=[bl_score]), x=bl_score, nbins=20,
+                        color_discrete_sequence=[P["teal"]], opacity=0.85,
+                    )
+                    _layout(fig_bl_hist, height=300, margin=dict(l=0, r=0, t=20, b=0))
+                    fig_bl_hist.update_layout(xaxis_title=bl_score, yaxis_title="Students")
+                    st.plotly_chart(fig_bl_hist, use_container_width=True)
+                with bc2:
+                    group_col = bl_subject or bl_state or bl_grade
+                    if group_col:
+                        st.markdown(f"##### Average {bl_score} by {group_col}")
+                        bl_grp = (
+                            fbl.groupby(group_col)[bl_score].mean()
+                            .dropna().reset_index()
+                            .sort_values(bl_score, ascending=True)
+                        )
+                        fig_bl_bar = px.bar(
+                            bl_grp, x=bl_score, y=group_col,
+                            orientation="h",
+                            text=bl_grp[bl_score].round(1),
+                            color=bl_score,
+                            color_continuous_scale=[P["amber"], P["green"]],
+                        )
+                        fig_bl_bar.update_traces(textposition="outside", marker_line_width=0)
+                        fig_bl_bar.update_coloraxes(showscale=False)
+                        _layout(fig_bl_bar, height=300, margin=dict(l=0, r=50, t=20, b=0))
+                        fig_bl_bar.update_layout(xaxis_title=f"Avg {bl_score}", yaxis_title="")
+                        fig_bl_bar.update_xaxes(showgrid=True, gridcolor=GRID)
+                        fig_bl_bar.update_yaxes(showgrid=False)
+                        st.plotly_chart(fig_bl_bar, use_container_width=True)
+
+            st.markdown("##### Baseline Assessment Records")
+            st.dataframe(fbl, use_container_width=True, hide_index=True, height=400)
