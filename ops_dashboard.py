@@ -2196,6 +2196,59 @@ def render_ops_dashboard():
     # ═════════════════════════════════════════════════════════════════════════
     # TAB 5 — TOPIC & SUBTOPIC
     # ═════════════════════════════════════════════════════════════════════════
+    def _pick_col_fuzzy(frame: pd.DataFrame, candidates: tuple[str, ...]):
+        norm_map = {
+            re.sub(r"[^a-z0-9]+", "", str(c).lower()): c
+            for c in frame.columns
+        }
+        for cand in candidates:
+            key = re.sub(r"[^a-z0-9]+", "", cand.lower())
+            if key in norm_map:
+                return norm_map[key]
+        for cand in candidates:
+            key = re.sub(r"[^a-z0-9]+", "", cand.lower())
+            for k, orig in norm_map.items():
+                if key in k:
+                    return orig
+        return None
+
+    def _apply_dropdown_multiselect_filters(
+        frame: pd.DataFrame,
+        filter_specs: list[tuple[str, str | None]],
+        key_prefix: str,
+    ) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+        """
+        Render cascading dropdown multi-select filters (default=[] so each
+        control stays a compact single-line dropdown instead of expanding all tags).
+        Leaving a dropdown empty includes all values.
+        """
+        active_specs = [(lbl, col) for lbl, col in filter_specs if col and col in frame.columns]
+        if not active_specs or frame.empty:
+            return frame, {}
+
+        filtered = frame.copy()
+        selections: dict[str, list[str]] = {}
+
+        st.caption("🔍 Use the dropdown multi-select filters below (leave empty to include all; filters cascade left to right).")
+        cols_per_row = min(3, len(active_specs))
+        for start in range(0, len(active_specs), cols_per_row):
+            row_specs = active_specs[start : start + cols_per_row]
+            ui_cols = st.columns(len(row_specs))
+            for ui_col, (label, col_name) in zip(ui_cols, row_specs):
+                opts = sorted(filtered[col_name].dropna().astype(str).str.strip().unique())
+                chosen = ui_col.multiselect(
+                    label,
+                    options=opts,
+                    default=[],
+                    placeholder=f"All {label}s (select one or more…)",
+                    key=f"{key_prefix}_{re.sub(r'[^a-z0-9]+', '_', label.lower())}",
+                )
+                selections[col_name] = chosen
+                if chosen:
+                    filtered = filtered[filtered[col_name].astype(str).str.strip().isin(chosen)]
+
+        return filtered, selections
+
     with tab_top:
         df_topic = topic_data_raw.get("topic", pd.DataFrame())
         df_canc  = topic_data_raw.get("cancelled", pd.DataFrame())
@@ -2214,46 +2267,26 @@ def render_ops_dashboard():
                 f"Place files named like `Topic_April_2026.xlsx` in `{DATA_DIR}`."
             )
         else:
-            def _pick_col(frame: pd.DataFrame, candidates: tuple[str, ...]):
-                norm_map = {
-                    re.sub(r"[^a-z0-9]+", "", str(c).lower()): c
-                    for c in frame.columns
-                }
-                for cand in candidates:
-                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
-                    if key in norm_map:
-                        return norm_map[key]
-                for cand in candidates:
-                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
-                    for k, orig in norm_map.items():
-                        if key in k:
-                            return orig
-                return None
+            col_donor  = _pick_col_fuzzy(df_topic, ("Donor", "Donor Name"))
+            col_state  = _pick_col_fuzzy(df_topic, ("State", "Center State", "Centre State"))
+            col_center = _pick_col_fuzzy(df_topic, ("Center Name", "Centre Name", "Center", "School"))
+            col_subj   = _pick_col_fuzzy(df_topic, ("Subject", "Course"))
+            col_grade  = _pick_col_fuzzy(df_topic, ("Grade", "Class"))
+            col_topic  = _pick_col_fuzzy(df_topic, ("Topic", "Topic Name", "Chapter"))
+            col_subtop = _pick_col_fuzzy(df_topic, ("SubTopic", "Sub Topic", "Sub-Topic", "Subtopic Name"))
 
-            col_subj   = _pick_col(df_topic, ("Subject", "Course"))
-            col_grade  = _pick_col(df_topic, ("Grade", "Class"))
-            col_topic  = _pick_col(df_topic, ("Topic", "Topic Name", "Chapter"))
-            col_subtop = _pick_col(df_topic, ("SubTopic", "Sub Topic", "Sub-Topic", "Subtopic Name"))
-            col_state  = _pick_col(df_topic, ("State", "Center State", "Centre State"))
-            col_center = _pick_col(df_topic, ("Center Name", "Centre Name", "Center", "School"))
-
-            ft = df_topic.copy()
-            fcols = st.columns(3)
-            if col_subj and not ft.empty:
-                subj_opts = sorted(ft[col_subj].dropna().astype(str).unique())
-                sel_t_subj = fcols[0].multiselect("Subject", subj_opts, default=subj_opts, key="top_subj")
-                if sel_t_subj:
-                    ft = ft[ft[col_subj].astype(str).isin(sel_t_subj)]
-            if col_grade and not ft.empty:
-                grade_opts = sorted(ft[col_grade].dropna().astype(str).unique())
-                sel_t_grade = fcols[1].multiselect("Grade", grade_opts, default=grade_opts, key="top_grade")
-                if sel_t_grade:
-                    ft = ft[ft[col_grade].astype(str).isin(sel_t_grade)]
-            if col_state and not ft.empty:
-                state_opts = sorted(ft[col_state].dropna().astype(str).unique())
-                sel_t_state = fcols[2].multiselect("State", state_opts, default=state_opts, key="top_state")
-                if sel_t_state:
-                    ft = ft[ft[col_state].astype(str).isin(sel_t_state)]
+            ft, _ = _apply_dropdown_multiselect_filters(
+                df_topic,
+                [
+                    ("Donor", col_donor),
+                    ("State", col_state),
+                    ("Centre", col_center),
+                    ("Subject", col_subj),
+                    ("Grade", col_grade),
+                    ("Topic", col_topic),
+                ],
+                key_prefix="top_flt",
+            )
 
             tk1, tk2, tk3, tk4, tk5 = st.columns(5)
             tk1.markdown(_kpi("Topic Records",   f"{len(ft):,}", P["teal"], "filtered rows"), unsafe_allow_html=True)
@@ -2310,6 +2343,8 @@ def render_ops_dashboard():
 
                 st.markdown("##### Topic & SubTopic Data")
                 st.dataframe(ft, use_container_width=True, hide_index=True, height=380)
+            else:
+                st.info("🔍 No Topic & SubTopic records match the selected filters.")
 
             if not df_canc.empty:
                 with st.expander(f"❌ Cancelled Sessions Sheet ({len(df_canc):,} rows)"):
@@ -2355,48 +2390,27 @@ def render_ops_dashboard():
                 df_bl = load_baseline_workbook(bl_files[sel_bl_file])
 
         if not df_bl.empty:
-            def _pick_bl_col(frame: pd.DataFrame, candidates: tuple[str, ...]):
-                norm_map = {
-                    re.sub(r"[^a-z0-9]+", "", str(c).lower()): c
-                    for c in frame.columns
-                }
-                for cand in candidates:
-                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
-                    if key in norm_map:
-                        return norm_map[key]
-                for cand in candidates:
-                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
-                    for k, orig in norm_map.items():
-                        if key in k:
-                            return orig
-                return None
+            bl_donor   = _pick_col_fuzzy(df_bl, ("Donor", "Donor Name"))
+            bl_state   = _pick_col_fuzzy(df_bl, ("State", "Center State", "Centre State"))
+            bl_center  = _pick_col_fuzzy(df_bl, ("Center Name", "Centre Name", "Center", "School"))
+            bl_subject = _pick_col_fuzzy(df_bl, ("Subject", "Course"))
+            bl_grade   = _pick_col_fuzzy(df_bl, ("Grade", "Class"))
+            bl_score   = _pick_col_fuzzy(df_bl, ("Percentage", "Score %", "Baseline %", "BL %", "BL Score", "Baseline Score", "Score", "Marks"))
+            bl_student = _pick_col_fuzzy(df_bl, ("Student ID", "Student Name", "Student"))
 
-            bl_state   = _pick_bl_col(df_bl, ("State", "Center State", "Centre State"))
-            bl_center  = _pick_bl_col(df_bl, ("Center Name", "Centre Name", "Center", "School"))
-            bl_subject = _pick_bl_col(df_bl, ("Subject", "Course"))
-            bl_grade   = _pick_bl_col(df_bl, ("Grade", "Class"))
-            bl_score   = _pick_bl_col(df_bl, ("Percentage", "Score %", "Baseline %", "BL %", "BL Score", "Baseline Score", "Score", "Marks"))
-            bl_student = _pick_bl_col(df_bl, ("Student ID", "Student Name", "Student"))
+            fbl, _ = _apply_dropdown_multiselect_filters(
+                df_bl,
+                [
+                    ("Donor", bl_donor),
+                    ("State", bl_state),
+                    ("Centre", bl_center),
+                    ("Subject", bl_subject),
+                    ("Grade", bl_grade),
+                ],
+                key_prefix="bl_flt",
+            )
 
-            fbl = df_bl.copy()
-            bf1, bf2, bf3 = st.columns(3)
-            if bl_state:
-                opts = sorted(fbl[bl_state].dropna().astype(str).unique())
-                sel = bf1.multiselect("State", opts, default=opts, key="bl_state_flt")
-                if sel:
-                    fbl = fbl[fbl[bl_state].astype(str).isin(sel)]
-            if bl_subject:
-                opts = sorted(fbl[bl_subject].dropna().astype(str).unique())
-                sel = bf2.multiselect("Subject", opts, default=opts, key="bl_subj_flt")
-                if sel:
-                    fbl = fbl[fbl[bl_subject].astype(str).isin(sel)]
-            if bl_grade:
-                opts = sorted(fbl[bl_grade].dropna().astype(str).unique())
-                sel = bf3.multiselect("Grade", opts, default=opts, key="bl_grade_flt")
-                if sel:
-                    fbl = fbl[fbl[bl_grade].astype(str).isin(sel)]
-
-            if bl_score:
+            if bl_score and not fbl.empty:
                 fbl[bl_score] = pd.to_numeric(fbl[bl_score], errors="coerce")
                 avg_bl_score = fbl[bl_score].mean()
                 avg_bl_str = f"{avg_bl_score:.1f}" if pd.notna(avg_bl_score) else "N/A"
@@ -2405,46 +2419,49 @@ def render_ops_dashboard():
 
             bk1, bk2, bk3, bk4 = st.columns(4)
             bk1.markdown(_kpi("Total Records",  f"{len(fbl):,}", P["teal"], bl_label), unsafe_allow_html=True)
-            bk2.markdown(_kpi("Unique Students",f"{fbl[bl_student].nunique() if bl_student else len(fbl):,}", P["green"], "assessed"), unsafe_allow_html=True)
-            bk3.markdown(_kpi("Centres",        f"{fbl[bl_center].nunique() if bl_center else 0:,}", P["violet"], "unique centres"), unsafe_allow_html=True)
+            bk2.markdown(_kpi("Unique Students",f"{fbl[bl_student].nunique() if bl_student and not fbl.empty else len(fbl):,}", P["green"], "assessed"), unsafe_allow_html=True)
+            bk3.markdown(_kpi("Centres",        f"{fbl[bl_center].nunique() if bl_center and not fbl.empty else 0:,}", P["violet"], "unique centres"), unsafe_allow_html=True)
             bk4.markdown(_kpi(f"Avg {bl_score or 'Score'}", avg_bl_str, P["orange"], "baseline average"), unsafe_allow_html=True)
 
             st.markdown("---")
 
-            if bl_score and fbl[bl_score].notna().any():
-                bc1, bc2 = st.columns(2)
-                with bc1:
-                    st.markdown(f"##### Baseline {bl_score} Distribution")
-                    fig_bl_hist = px.histogram(
-                        fbl.dropna(subset=[bl_score]), x=bl_score, nbins=20,
-                        color_discrete_sequence=[P["teal"]], opacity=0.85,
-                    )
-                    _layout(fig_bl_hist, height=300, margin=dict(l=0, r=0, t=20, b=0))
-                    fig_bl_hist.update_layout(xaxis_title=bl_score, yaxis_title="Students")
-                    st.plotly_chart(fig_bl_hist, use_container_width=True)
-                with bc2:
-                    group_col = bl_subject or bl_state or bl_grade
-                    if group_col:
-                        st.markdown(f"##### Average {bl_score} by {group_col}")
-                        bl_grp = (
-                            fbl.groupby(group_col)[bl_score].mean()
-                            .dropna().reset_index()
-                            .sort_values(bl_score, ascending=True)
+            if fbl.empty:
+                st.info("🔍 No Baseline records match the selected filters.")
+            else:
+                if bl_score and fbl[bl_score].notna().any():
+                    bc1, bc2 = st.columns(2)
+                    with bc1:
+                        st.markdown(f"##### Baseline {bl_score} Distribution")
+                        fig_bl_hist = px.histogram(
+                            fbl.dropna(subset=[bl_score]), x=bl_score, nbins=20,
+                            color_discrete_sequence=[P["teal"]], opacity=0.85,
                         )
-                        fig_bl_bar = px.bar(
-                            bl_grp, x=bl_score, y=group_col,
-                            orientation="h",
-                            text=bl_grp[bl_score].round(1),
-                            color=bl_score,
-                            color_continuous_scale=[P["amber"], P["green"]],
-                        )
-                        fig_bl_bar.update_traces(textposition="outside", marker_line_width=0)
-                        fig_bl_bar.update_coloraxes(showscale=False)
-                        _layout(fig_bl_bar, height=300, margin=dict(l=0, r=50, t=20, b=0))
-                        fig_bl_bar.update_layout(xaxis_title=f"Avg {bl_score}", yaxis_title="")
-                        fig_bl_bar.update_xaxes(showgrid=True, gridcolor=GRID)
-                        fig_bl_bar.update_yaxes(showgrid=False)
-                        st.plotly_chart(fig_bl_bar, use_container_width=True)
+                        _layout(fig_bl_hist, height=300, margin=dict(l=0, r=0, t=20, b=0))
+                        fig_bl_hist.update_layout(xaxis_title=bl_score, yaxis_title="Students")
+                        st.plotly_chart(fig_bl_hist, use_container_width=True)
+                    with bc2:
+                        group_col = bl_subject or bl_state or bl_grade
+                        if group_col:
+                            st.markdown(f"##### Average {bl_score} by {group_col}")
+                            bl_grp = (
+                                fbl.groupby(group_col)[bl_score].mean()
+                                .dropna().reset_index()
+                                .sort_values(bl_score, ascending=True)
+                            )
+                            fig_bl_bar = px.bar(
+                                bl_grp, x=bl_score, y=group_col,
+                                orientation="h",
+                                text=bl_grp[bl_score].round(1),
+                                color=bl_score,
+                                color_continuous_scale=[P["amber"], P["green"]],
+                            )
+                            fig_bl_bar.update_traces(textposition="outside", marker_line_width=0)
+                            fig_bl_bar.update_coloraxes(showscale=False)
+                            _layout(fig_bl_bar, height=300, margin=dict(l=0, r=50, t=20, b=0))
+                            fig_bl_bar.update_layout(xaxis_title=f"Avg {bl_score}", yaxis_title="")
+                            fig_bl_bar.update_xaxes(showgrid=True, gridcolor=GRID)
+                            fig_bl_bar.update_yaxes(showgrid=False)
+                            st.plotly_chart(fig_bl_bar, use_container_width=True)
 
-            st.markdown("##### Baseline Assessment Records")
-            st.dataframe(fbl, use_container_width=True, hide_index=True, height=400)
+                st.markdown("##### Baseline Assessment Records")
+                st.dataframe(fbl, use_container_width=True, hide_index=True, height=400)
