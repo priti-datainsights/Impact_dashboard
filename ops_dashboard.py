@@ -1,6 +1,4 @@
-
-
-
+# -*- coding: utf-8 -*-
 """
 ops_dashboard.py
 ================
@@ -2438,4 +2436,3 @@ def render_ops_dashboard():
 
                 st.markdown("##### Baseline Assessment Records")
                 st.dataframe(fbl, use_container_width=True, hide_index=True, height=400)
-Modifying dashboard layout code
