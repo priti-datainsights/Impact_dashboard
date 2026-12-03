@@ -1,4 +1,6 @@
-# -*- coding: utf-8 -*-
+
+
+
 """
 ops_dashboard.py
 ================
@@ -2028,64 +2030,35 @@ def render_ops_dashboard():
 
                 st.markdown("#### ⏱️ CLH by Subject & Grade")
 
-                col_clh1, col_clh2 = st.columns([1.4, 1])
-
-                with col_clh1:
-                    st.markdown("##### CLH heatmap — subject × grade")
-                    if "Grade" in sess.columns:
-                        subj_grade_clh = (
-                            sess.groupby(["Subject_clean", "Grade"])["Present/CLH"]
-                            .sum().reset_index()
-                            .rename(columns={"Present/CLH": "CLH"})
-                        )
-                        pivot_clhsg = (
-                            subj_grade_clh.pivot(index="Subject_clean", columns="Grade", values="CLH")
-                            .fillna(0)
-                        )
-                        pivot_clhsg = pivot_clhsg.loc[pivot_clhsg.sum(axis=1).sort_values(ascending=False).index]
-                        fig_clhsg = px.imshow(
-                            pivot_clhsg,
-                            color_continuous_scale=["#e6f1fb", D["blue"]],
-                            aspect="auto", text_auto=".0f",
-                        )
-                        fig_clhsg.update_traces(
-                            hovertemplate="<b>%{y}</b> · Grade %{x}<br>CLH: %{z:,.0f}<extra></extra>"
-                        )
-                        fig_clhsg.update_layout(
-                            height=300, plot_bgcolor=BG, paper_bgcolor=BG,
-                            margin=dict(l=0, r=0, t=20, b=0),
-                            coloraxis_showscale=False,
-                            xaxis=dict(title="Grade", showgrid=False),
-                            yaxis=dict(title="", showgrid=False),
-                            font=dict(family="Inter, Helvetica, sans-serif", size=12),
-                        )
-                        st.plotly_chart(fig_clhsg, use_container_width=True)
-
-                with col_clh2:
-                    st.markdown("##### CLH by subject — total")
-                    clh_by_subj = (
-                        sess.groupby("Subject_clean")["Present/CLH"]
+                st.markdown("##### CLH heatmap — subject × grade")
+                if "Grade" in sess.columns:
+                    subj_grade_clh = (
+                        sess.groupby(["Subject_clean", "Grade"])["Present/CLH"]
                         .sum().reset_index()
                         .rename(columns={"Present/CLH": "CLH"})
-                        .sort_values("CLH", ascending=True)
                     )
-                    fig_clhs = px.bar(
-                        clh_by_subj, x="CLH", y="Subject_clean",
-                        orientation="h", text="CLH",
-                        color="CLH",
-                        color_continuous_scale=[[0, "#cce0f5"], [1, D["blue"]]],
+                    pivot_clhsg = (
+                        subj_grade_clh.pivot(index="Subject_clean", columns="Grade", values="CLH")
+                        .fillna(0)
                     )
-                    fig_clhs.update_traces(
-                        texttemplate="%{text:,}", textposition="outside",
-                        marker_line_width=0,
-                        hovertemplate="<b>%{y}</b><br>CLH: %{x:,}<extra></extra>",
+                    pivot_clhsg = pivot_clhsg.loc[pivot_clhsg.sum(axis=1).sort_values(ascending=False).index]
+                    fig_clhsg = px.imshow(
+                        pivot_clhsg,
+                        color_continuous_scale=["#e6f1fb", D["blue"]],
+                        aspect="auto", text_auto=".0f",
                     )
-                    fig_clhs.update_coloraxes(showscale=False)
-                    _layout(fig_clhs, height=300, margin=dict(l=0, r=70, t=20, b=0))
-                    fig_clhs.update_layout(xaxis_title="Child Learning Hours", yaxis_title="")
-                    fig_clhs.update_xaxes(showgrid=True, gridcolor=GRID)
-                    fig_clhs.update_yaxes(showgrid=False)
-                    st.plotly_chart(fig_clhs, use_container_width=True)
+                    fig_clhsg.update_traces(
+                        hovertemplate="<b>%{y}</b> · Grade %{x}<br>CLH: %{z:,.0f}<extra></extra>"
+                    )
+                    fig_clhsg.update_layout(
+                        height=300, plot_bgcolor=BG, paper_bgcolor=BG,
+                        margin=dict(l=0, r=0, t=20, b=0),
+                        coloraxis_showscale=False,
+                        xaxis=dict(title="Grade", showgrid=False),
+                        yaxis=dict(title="", showgrid=False),
+                        font=dict(family="Inter, Helvetica, sans-serif", size=12),
+                    )
+                    st.plotly_chart(fig_clhsg, use_container_width=True)
 
                 st.markdown("---")
 
@@ -2465,3 +2438,4 @@ def render_ops_dashboard():
 
                 st.markdown("##### Baseline Assessment Records")
                 st.dataframe(fbl, use_container_width=True, hide_index=True, height=400)
+Modifying dashboard layout code
