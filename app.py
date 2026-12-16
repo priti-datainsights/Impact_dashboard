@@ -4,6 +4,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import os
 import io
+import re
 
 # ==========================================
 # PAGE CONFIGURATION & CUSTOM CSS
@@ -1235,22 +1236,30 @@ with st.sidebar:
     st.markdown("### 📂 Data Management")
 
     # Auto-detect all Excel and CSV files in the same directory as app.py.
-    # We look in the script's own directory so detection works identically
-    # on local machines, Streamlit Cloud, and Docker deployments.
+    # Excludes hidden files and operations workbooks (DRM, VRM, Topic / Topic-Subtopic).
     _app_dir = os.path.dirname(os.path.abspath(__file__)) if "__file__" in dir() else os.getcwd()
+
+    _ops_file_re = re.compile(
+        r"(drm|vrm|topic[\s_\-]*sub[\s_\-]*topic|topics?|sub[\s_\-]*topic)",
+        re.IGNORECASE,
+    )
 
     def _scan_data_files(directory: str) -> list:
         """
         Walk the repo root (non-recursive) and return a sorted list of
-        all .xlsx / .xls / .csv filenames found there.
-        Excludes hidden files and anything inside __pycache__ / .git dirs.
+        all .xlsx / .xls / .csv filenames found there, excluding hidden
+        files and operations workbooks (DRM, VRM, Topic / Topic-Subtopic).
         """
         found = []
         for fname in sorted(os.listdir(directory)):
             if fname.startswith(".") or fname.startswith("~"):
                 continue
-            if fname.lower().endswith((".xlsx", ".xls", ".csv")):
-                found.append(fname)
+            if not fname.lower().endswith((".xlsx", ".xls", ".csv")):
+                continue
+            stem = os.path.splitext(fname)[0]
+            if _ops_file_re.search(stem):
+                continue
+            found.append(fname)
         return found
 
     available_files = _scan_data_files(_app_dir)
@@ -1275,8 +1284,9 @@ with st.sidebar:
             index=default_idx,
             key="data_file_selectbox",
             help=(
-                "All Excel (.xlsx/.xls) and CSV files detected in the app folder "
-                "are listed here. Select one to reload the dashboard with that file."
+                "All assessment Excel (.xlsx/.xls) and CSV files detected in the app folder "
+                "are listed here (DRM, VRM, and Topic-Subtopic files are excluded). "
+                "Select one to reload the dashboard with that file."
             ),
         )
 
@@ -1996,3 +2006,4 @@ with st.sidebar:
             )
     else:
         st.info("💡 Select a specific Donor to enable the DRM Report generator.")
+```[cite: 3]
