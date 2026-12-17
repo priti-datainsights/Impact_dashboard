@@ -2405,7 +2405,7 @@ def render_ops_dashboard():
             )
 
             # Explicitly prefer Obtained Marks and never pick Total/Max/Percentage columns
-            non_total_cols = [
+            non_total_cols = 
                 c for c in df_bl.columns
                 if c not in (bl_total, bl_pct)
                 and not any(
