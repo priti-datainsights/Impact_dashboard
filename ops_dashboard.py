@@ -284,12 +284,12 @@ def load_selected_vrm_data(selected_entries: list) -> dict:
                     df_act = month_data["active"].copy()
                     df_act["Reporting Period"] = entry["label"]
                     active_dfs.append(df_act)
-                
+
                 if "dropped" in month_data and not month_data["dropped"].empty:
                     df_drp = month_data["dropped"].copy()
                     df_drp["Reporting Period"] = entry["label"]
                     dropped_dfs.append(df_drp)
-                
+
                 if "new_reg" in month_data and not month_data["new_reg"].empty:
                     df_nr = month_data["new_reg"].copy()
                     df_nr["Reporting Period"] = entry["label"]
@@ -620,16 +620,16 @@ def load_data(path: str) -> dict:
     active.columns = active.columns.str.strip()
 
     active.rename(columns={
-        "Volunteer ID":               "Volunteer id",
-        "Volunteer Name":             "Volunteer name",
-        "EV Joined Date":             "Joined(ev)",
-        "Volunteer State":            "Residence state",
-        "Volunteer City":             "Residence city",
-        "Center Name":                "Center name",
-        "Center State":               "State",
-        "Offering Status":            "Offering status",
+        "Volunteer ID":                "Volunteer id",
+        "Volunteer Name":              "Volunteer name",
+        "EV Joined Date":              "Joined(ev)",
+        "Volunteer State":             "Residence state",
+        "Volunteer City":              "Residence city",
+        "Center Name":                 "Center name",
+        "Center State":                "State",
+        "Offering Status":             "Offering status",
         "Total Hours (Comp + Offline)":"Total hours(Comp+Offline)",
-        "Attendance %":               "Attendance%",
+        "Attendance %":                "Attendance%",
     }, inplace=True)
 
     active = _clean_state_columns(active)
@@ -1021,50 +1021,52 @@ def render_ops_dashboard():
             )
 
             if not df_raw.empty:
-                _vrm_all_donors   = sorted(df_raw["Donor"].dropna().unique())
-                _vrm_all_states   = sorted(df_raw["State"].dropna().unique())
-                _vrm_all_subjects = sorted(df_raw["Subject_clean"].dropna().unique())
+                _vrm_all_donors = sorted(df_raw["Donor"].dropna().unique())
+                _vrm_all_states = sorted(df_raw["State"].dropna().unique())
 
-                sel_donors = st.multiselect(
+                chosen_vrm_donors = st.multiselect(
                     "Donor",
                     options=_vrm_all_donors,
-                    default=_vrm_all_donors,
-                    placeholder="Type to search donors…",
+                    default=[],
+                    placeholder="All Donors (select one or more…)",
                     key="ops_donor",
                 )
+                sel_donors = chosen_vrm_donors if chosen_vrm_donors else _vrm_all_donors
 
-                if sel_donors:
+                if chosen_vrm_donors:
                     _linked_states = sorted(
-                        df_raw[df_raw["Donor"].isin(sel_donors)]["State"].dropna().unique()
+                        df_raw[df_raw["Donor"].isin(chosen_vrm_donors)]["State"].dropna().unique()
                     )
                 else:
                     _linked_states = _vrm_all_states
 
-                sel_states = st.multiselect(
+                chosen_vrm_states = st.multiselect(
                     "State (Centre)",
                     options=_linked_states,
-                    default=_linked_states,
-                    placeholder="Type to search states…",
+                    default=[],
+                    placeholder="All States (select one or more…)",
                     key="ops_state",
                 )
+                sel_states = chosen_vrm_states if chosen_vrm_states else _linked_states
 
                 _vmask = pd.Series([True] * len(df_raw), index=df_raw.index)
-                if sel_donors:
-                    _vmask &= df_raw["Donor"].isin(sel_donors)
-                if sel_states:
-                    _vmask &= df_raw["State"].isin(sel_states)
+                if chosen_vrm_donors:
+                    _vmask &= df_raw["Donor"].isin(chosen_vrm_donors)
+                if chosen_vrm_states:
+                    _vmask &= df_raw["State"].isin(chosen_vrm_states)
                 _linked_subjects = sorted(df_raw[_vmask]["Subject_clean"].dropna().unique())
 
-                sel_subjects = st.multiselect(
+                chosen_vrm_subjects = st.multiselect(
                     "Subject",
                     options=_linked_subjects,
-                    default=_linked_subjects,
-                    placeholder="Type to search subjects…",
+                    default=[],
+                    placeholder="All Subjects (select one or more…)",
                     key="ops_subject",
                 )
+                sel_subjects = chosen_vrm_subjects if chosen_vrm_subjects else _linked_subjects
 
                 st.caption(
-                    "Filters cascade — selecting a donor narrows available states & subjects. "
+                    "Leave a dropdown empty to include all values. Filters cascade top to bottom. "
                     "Applies to Volunteers, Centres and Academic Health tabs."
                 )
             else:
@@ -1087,50 +1089,52 @@ def render_ops_dashboard():
 
             if drm_data_raw and "sess" in drm_data_raw and not drm_data_raw["sess"].empty:
                 _sr = drm_data_raw["sess"]
-                _drm_all_donors   = sorted(_sr["Donor"].dropna().unique())
-                _drm_all_states   = sorted(_sr["State"].dropna().unique())
-                _drm_all_subjects = sorted(_sr["Subject_clean"].dropna().unique())
+                _drm_all_donors = sorted(_sr["Donor"].dropna().unique())
+                _drm_all_states = sorted(_sr["State"].dropna().unique())
 
-                sel_drm_donors = st.multiselect(
+                chosen_drm_donors = st.multiselect(
                     "Donor",
                     options=_drm_all_donors,
-                    default=_drm_all_donors,
-                    placeholder="Type to search donors…",
+                    default=[],
+                    placeholder="All Donors (select one or more…)",
                     key="drm_donor",
                 )
+                sel_drm_donors = chosen_drm_donors if chosen_drm_donors else _drm_all_donors
 
-                if sel_drm_donors:
+                if chosen_drm_donors:
                     _drm_linked_states = sorted(
-                        _sr[_sr["Donor"].isin(sel_drm_donors)]["State"].dropna().unique()
+                        _sr[_sr["Donor"].isin(chosen_drm_donors)]["State"].dropna().unique()
                     )
                 else:
                     _drm_linked_states = _drm_all_states
 
-                sel_drm_states = st.multiselect(
+                chosen_drm_states = st.multiselect(
                     "State",
                     options=_drm_linked_states,
-                    default=_drm_linked_states,
-                    placeholder="Type to search states…",
+                    default=[],
+                    placeholder="All States (select one or more…)",
                     key="drm_state",
                 )
+                sel_drm_states = chosen_drm_states if chosen_drm_states else _drm_linked_states
 
                 _dmask = pd.Series([True] * len(_sr), index=_sr.index)
-                if sel_drm_donors:
-                    _dmask &= _sr["Donor"].isin(sel_drm_donors)
-                if sel_drm_states:
-                    _dmask &= _sr["State"].isin(sel_drm_states)
+                if chosen_drm_donors:
+                    _dmask &= _sr["Donor"].isin(chosen_drm_donors)
+                if chosen_drm_states:
+                    _dmask &= _sr["State"].isin(chosen_drm_states)
                 _drm_linked_subjects = sorted(_sr[_dmask]["Subject_clean"].dropna().unique())
 
-                sel_drm_subjects = st.multiselect(
+                chosen_drm_subjects = st.multiselect(
                     "Subject",
                     options=_drm_linked_subjects,
-                    default=_drm_linked_subjects,
-                    placeholder="Type to search subjects…",
+                    default=[],
+                    placeholder="All Subjects (select one or more…)",
                     key="drm_subject",
                 )
+                sel_drm_subjects = chosen_drm_subjects if chosen_drm_subjects else _drm_linked_subjects
 
                 st.caption(
-                    "Filters cascade — selecting a donor narrows available states & subjects. "
+                    "Leave a dropdown empty to include all values. Filters cascade top to bottom. "
                     "Applies to the DRM Client Report tab only."
                 )
             else:
@@ -1184,7 +1188,9 @@ def render_ops_dashboard():
             dropped_vols        = len(dropped)
             new_vols            = new_reg["User ID"].nunique() if "User ID" in new_reg.columns else 0
             active_centres      = df["Center name"].nunique()
-            total_enrolled      = int(df.drop_duplicates("Center name")["Enrolled"].sum())
+            total_enrolled      = int(
+                df.drop_duplicates(subset=["Center name"], keep="last")["Enrolled"].sum()
+            )
             total_vol_hrs       = int(df["Total hours(Comp+Offline)"].sum())
             total_clh           = int(df["CLH"].sum())
             avg_att             = df["Attendance%"].mean()
@@ -1205,7 +1211,7 @@ def render_ops_dashboard():
 
             ki1, ki2, ki3, ki4, ki5, ki6 = st.columns(6)
             ki1.markdown(_kpi("Active Centres",   f"{active_centres:,}",  P["teal"],   "unique"),              unsafe_allow_html=True)
-            ki2.markdown(_kpi("Enrolled Students",f"{total_enrolled:,}",  P["green"],  "total seats"),         unsafe_allow_html=True)
+            ki2.markdown(_kpi("Enrolled Students",f"{total_enrolled:,}",  P["green"],  "latest per centre"),   unsafe_allow_html=True)
             ki3.markdown(_kpi("Total Vol Hrs",    f"{total_vol_hrs:,}",   P["orange"], "Comp + Offline hrs"),  unsafe_allow_html=True)
             ki4.markdown(_kpi("Total CLH",        f"{total_clh:,}",       P["violet"], "child learning hrs"),  unsafe_allow_html=True)
             ki5.markdown(_kpi("Avg Attendance",   avg_att_display,        P["amber"],  "across sessions"),     unsafe_allow_html=True)
@@ -1732,9 +1738,10 @@ def render_ops_dashboard():
                     "or no active centres. Try broadening your selection in the sidebar."
                 )
             else:
-                num_states_live   = drm["State"].nunique()
-                num_centres_live  = drm["Center Name"].nunique()
-                num_donors_live   = drm["Donor Name"].nunique()
+                drm_unique_centres = drm.drop_duplicates(subset=["Center Name"], keep="last")
+                num_states_live   = drm_unique_centres["State"].nunique()
+                num_centres_live  = drm_unique_centres["Center Name"].nunique()
+                num_donors_live   = drm_unique_centres["Donor Name"].nunique()
                 st.markdown(
                     f"""
                     <div style='background:linear-gradient(135deg,#0f8a6e 0%,#185fa5 100%);
@@ -1768,18 +1775,18 @@ def render_ops_dashboard():
                 off_sessions   = int((sess["Session_status"] == "Offline").sum())
                 canc_sessions  = int((sess["Session_status"] == "Cancelled").sum())
                 total_clh_drm  = int(sess["Present/CLH"].sum())
-                total_students = int(drm["Enrolled"].sum())
+                total_students = int(drm_unique_centres["Enrolled"].sum())
                 avg_att_drm    = sess["Attendance%"].mean()
-                total_centres  = drm["Center Name"].nunique()
+                total_centres  = drm_unique_centres["Center Name"].nunique()
                 drm_total_vols = sess["Volunteer_id"].nunique() if "Volunteer_id" in sess.columns else 0
                 comp_rate      = (comp_sessions + off_sessions) / total_sessions * 100 if total_sessions else 0
                 canc_rate      = canc_sessions / total_sessions * 100 if total_sessions else 0
-                total_girls    = int(drm["En Girls"].sum())
-                total_boys     = int(drm["En Boys"].sum())
+                total_girls    = int(drm_unique_centres["En Girls"].sum())
+                total_boys     = int(drm_unique_centres["En Boys"].sum())
                 total_enrolled_all = total_boys + total_girls
                 girl_pct       = total_girls / total_enrolled_all * 100 if total_enrolled_all else 0
                 boy_pct        = 100 - girl_pct
-                num_states     = drm["State"].nunique()
+                num_states     = drm_unique_centres["State"].nunique()
 
                 st.markdown("#### 🎯 Programme Snapshot")
 
@@ -1834,8 +1841,8 @@ def render_ops_dashboard():
                 st.markdown("#### 🗺️ State-wise Centres")
 
                 state_enr = (
-                    drm.groupby("State").agg(
-                        Centres  =("Center Name",    "count"),
+                    drm_unique_centres.groupby("State").agg(
+                        Centres  =("Center Name",    "nunique"),
                         Enrolled =("Enrolled",       "sum"),
                         Boys     =("En Boys",        "sum"),
                         Girls    =("En Girls",       "sum"),
@@ -2128,7 +2135,6 @@ def render_ops_dashboard():
                     },
                 )
 
-
                 st.markdown("<br>", unsafe_allow_html=True)
                 st.markdown(
                     f"""<div style='text-align:center;color:#b2bec3;font-size:0.75em;
@@ -2406,190 +2412,3 @@ def render_ops_dashboard():
                     excl in re.sub(r"[^a-z0-9]+", "", str(c).lower())
                     for excl in ("total", "max", "full", "outof", "percent", "pct")
                 )
-                and "%" not in str(c)
-            ]
-            df_bl_obt_view = df_bl[non_total_cols] if non_total_cols else df_bl
-            bl_obtained = _pick_col_fuzzy(
-                df_bl_obt_view,
-                (
-                    "Obtained Marks", "Marks Obtained", "Obtained",
-                    "Baseline Obtained Marks", "BL Obtained Marks",
-                    "Baseline Marks Obtained", "BL Marks Obtained",
-                    "Scored Marks", "Marks Scored",
-                    "Baseline Score", "BL Score", "Score", "Marks",
-                ),
-            )
-
-            # Detect existing RISE (Reviving / Initiating / Shaping / Evolving) column if present
-            rise_levels = ["Reviving", "Initiating", "Shaping", "Evolving"]
-            rise_lookup = {lvl.lower(): lvl for lvl in rise_levels}
-            bl_rise_col = None
-            for col in df_bl.columns:
-                if df_bl[col].dtype == object or str(df_bl[col].dtype) == "category":
-                    vals = set(df_bl[col].dropna().astype(str).str.strip().str.lower().unique())
-                    if vals & set(rise_lookup.keys()):
-                        bl_rise_col = col
-                        break
-
-            fbl, _ = _apply_dropdown_multiselect_filters(
-                df_bl,
-                [
-                    ("Donor", bl_donor),
-                    ("State", bl_state),
-                    ("Centre", bl_center),
-                    ("Subject", bl_subject),
-                    ("Grade", bl_grade),
-                ],
-                key_prefix="bl_flt",
-            )
-
-            if bl_obtained and not fbl.empty:
-                fbl[bl_obtained] = pd.to_numeric(fbl[bl_obtained], errors="coerce")
-                avg_bl_obtained = fbl[bl_obtained].mean()
-                avg_bl_str = f"{avg_bl_obtained:.1f}" if pd.notna(avg_bl_obtained) else "N/A"
-            else:
-                avg_bl_str = "N/A"
-
-            bk1, bk2, bk3, bk4 = st.columns(4)
-            bk1.markdown(_kpi("Total Records",  f"{len(fbl):,}", P["teal"], bl_label), unsafe_allow_html=True)
-            bk2.markdown(_kpi("Unique Students",f"{fbl[bl_student].nunique() if bl_student and not fbl.empty else len(fbl):,}", P["green"], "assessed"), unsafe_allow_html=True)
-            bk3.markdown(_kpi("Centres",        f"{fbl[bl_center].nunique() if bl_center and not fbl.empty else 0:,}", P["violet"], "unique centres"), unsafe_allow_html=True)
-            bk4.markdown(_kpi("Avg Obtained Marks", avg_bl_str, P["orange"], bl_obtained or "obtained marks"), unsafe_allow_html=True)
-
-            st.markdown("---")
-
-            if fbl.empty:
-                st.info("🔍 No Baseline records match the selected filters.")
-            else:
-                # Build RISE category series (prefer workbook column; otherwise compute from %)
-                rise_series = pd.Series(dtype=object)
-                rise_source_note = ""
-                if bl_rise_col and bl_rise_col in fbl.columns:
-                    rise_series = (
-                        fbl[bl_rise_col]
-                        .dropna()
-                        .astype(str)
-                        .str.strip()
-                        .str.lower()
-                        .map(rise_lookup)
-                        .dropna()
-                    )
-                    rise_source_note = f"Source column: {bl_rise_col}"
-                else:
-                    pct_series = None
-                    if bl_pct and bl_pct in fbl.columns:
-                        raw_pct = pd.to_numeric(
-                            fbl[bl_pct].astype(str).str.replace("%", "", regex=False).str.strip(),
-                            errors="coerce",
-                        )
-                        if raw_pct.notna().any():
-                            pct_series = raw_pct * 100 if raw_pct.max() <= 1.0 else raw_pct
-                            rise_source_note = f"Derived from {bl_pct} (<25% Reviving · 25–49% Initiating · 50–74% Shaping · ≥75% Evolving)"
-                    if pct_series is None and bl_obtained and bl_total and bl_total in fbl.columns:
-                        obt_num = pd.to_numeric(fbl[bl_obtained], errors="coerce")
-                        tot_num = pd.to_numeric(fbl[bl_total], errors="coerce")
-                        tot_num = tot_num.where(tot_num > 0)
-                        pct_series = (obt_num / tot_num) * 100
-                        rise_source_note = f"Derived from ({bl_obtained} / {bl_total}) × 100 (<25% Reviving · 25–49% Initiating · 50–74% Shaping · ≥75% Evolving)"
-                    elif pct_series is None and bl_obtained and fbl[bl_obtained].notna().any():
-                        pct_series = pd.to_numeric(fbl[bl_obtained], errors="coerce")
-                        rise_source_note = f"Derived from {bl_obtained} (<25 Reviving · 25–49 Initiating · 50–74 Shaping · ≥75 Evolving)"
-
-                    if pct_series is not None:
-                        def _to_rise(val):
-                            if pd.isna(val):
-                                return None
-                            if val < 25:
-                                return "Reviving"
-                            if val < 50:
-                                return "Initiating"
-                            if val < 75:
-                                return "Shaping"
-                            return "Evolving"
-
-                        rise_series = pct_series.apply(_to_rise).dropna()
-
-                bc1, bc2 = st.columns(2)
-                with bc1:
-                    st.markdown("##### Reviving, Initiating, Shaping & Evolving")
-                    if not rise_series.empty:
-                        if rise_source_note:
-                            st.caption(rise_source_note)
-                        rise_counts = (
-                            rise_series.value_counts()
-                            .reindex(rise_levels, fill_value=0)
-                            .reset_index()
-                        )
-                        rise_counts.columns = ["Stage", "Students"]
-                        total_rise = rise_counts["Students"].sum()
-                        rise_counts["Pct"] = (
-                            (rise_counts["Students"] / total_rise * 100).round(1)
-                            if total_rise > 0 else 0.0
-                        )
-                        rise_counts["Label"] = rise_counts.apply(
-                            lambda r: f"{int(r['Students']):,} ({r['Pct']:.1f}%)", axis=1
-                        )
-                        rise_colors = {
-                            "Reviving":   P["coral"],
-                            "Initiating": P["amber"],
-                            "Shaping":    P["teal"],
-                            "Evolving":   P["green"],
-                        }
-                        fig_rise = px.bar(
-                            rise_counts,
-                            x="Stage",
-                            y="Students",
-                            color="Stage",
-                            text="Label",
-                            category_orders={"Stage": rise_levels},
-                            color_discrete_map=rise_colors,
-                        )
-                        fig_rise.update_traces(
-                            textposition="outside",
-                            marker_line_width=0,
-                            showlegend=False,
-                            hovertemplate="<b>%{x}</b><br>Students: %{y:,}<extra></extra>",
-                        )
-                        _layout(fig_rise, height=320, margin=dict(l=0, r=0, t=25, b=0))
-                        fig_rise.update_layout(
-                            xaxis_title="",
-                            yaxis_title="Students",
-                            showlegend=False,
-                            yaxis=dict(
-                                range=[0, max(rise_counts["Students"].max() * 1.18, 1)],
-                                showgrid=True,
-                                gridcolor=GRID,
-                            ),
-                        )
-                        st.plotly_chart(fig_rise, use_container_width=True)
-                    else:
-                        st.info("Unable to compute Reviving, Initiating, Shaping & Evolving stages from the available columns.")
-
-                with bc2:
-                    group_col = bl_subject or bl_state or bl_grade
-                    if group_col and bl_obtained and fbl[bl_obtained].notna().any():
-                        st.markdown(f"##### Average Obtained Marks by {group_col}")
-                        bl_grp = (
-                            fbl.groupby(group_col)[bl_obtained].mean()
-                            .dropna().reset_index()
-                            .sort_values(bl_obtained, ascending=True)
-                        )
-                        fig_bl_bar = px.bar(
-                            bl_grp, x=bl_obtained, y=group_col,
-                            orientation="h",
-                            text=bl_grp[bl_obtained].round(1),
-                            color=bl_obtained,
-                            color_continuous_scale=[P["amber"], P["green"]],
-                        )
-                        fig_bl_bar.update_traces(textposition="outside", marker_line_width=0)
-                        fig_bl_bar.update_coloraxes(showscale=False)
-                        _layout(fig_bl_bar, height=320, margin=dict(l=0, r=50, t=25, b=0))
-                        fig_bl_bar.update_layout(xaxis_title=f"Avg {bl_obtained}", yaxis_title="")
-                        fig_bl_bar.update_xaxes(showgrid=True, gridcolor=GRID)
-                        fig_bl_bar.update_yaxes(showgrid=False)
-                        st.plotly_chart(fig_bl_bar, use_container_width=True)
-                    else:
-                        st.info("Obtained Marks column not found for average breakdown.")
-
-                st.markdown("##### Baseline Assessment Records")
-                st.dataframe(fbl, use_container_width=True, hide_index=True, height=400)
