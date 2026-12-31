@@ -37,6 +37,36 @@ TOPIC_FILE_RE = re.compile(
 BASELINE_ONLY_FILE_RE = re.compile(r"^(BL|Baseline)([_\-\s\.]|$)", re.IGNORECASE)
 ENDLINE_COMBINED_RE   = re.compile(r"(^|[_\-\s])(EL|Endline)([_\-\s\.]|$)", re.IGNORECASE)
 
+# Matches assessment-related filenames/tokens so Baseline/Endline data never leaks into Topic views
+ASSESSMENT_NAME_RE = re.compile(
+    r"(^|[_\-\s\.])(bl|el|baseline|endline|assessment|assessments|pretest|posttest)([_\-\s\.]|$)",
+    re.IGNORECASE,
+)
+
+_ASSESSMENT_CORE_COLS = {
+    "assessment id",
+    "assessment type",
+    "assessment taken datetime",
+    "assessment date",
+    "obtained marks",
+    "marks obtained",
+    "total marks",
+    "max marks",
+    "maximum marks",
+    "baseline score",
+    "baseline marks",
+    "bl score",
+    "bl marks",
+    "endline score",
+    "endline marks",
+}
+
+_ASSESSMENT_SUPPORT_COLS = {
+    "course id",
+    "student name",
+    "student id",
+}
+
 SHEET_ACTIVE  = "Active VT"
 SHEET_DROPPED = "Dropped VT"
 SHEET_NEW_REG = "Newly Registered VT "   # trailing space is in the file
@@ -83,7 +113,7 @@ def discover_monthly_files(data_dir: str) -> dict:
     """
     months: dict[str, dict] = {}
     try:
-        filenames = os.listdir(data_dir)
+        filenames = sorted(os.listdir(data_dir))
     except OSError:
         filenames = []
 
@@ -103,6 +133,13 @@ def discover_monthly_files(data_dir: str) -> dict:
 
         t_match = TOPIC_FILE_RE.match(fname)
         if t_match:
+            stem = os.path.splitext(fname)[0]
+            if (
+                BASELINE_ONLY_FILE_RE.search(stem)
+                or ENDLINE_COMBINED_RE.search(stem)
+                or ASSESSMENT_NAME_RE.search(stem)
+            ):
+                continue
             month_name = _canonical_month_name(t_match.group(1))
             year = _canonical_year(t_match.group(2))
             label = f"{month_name} {year}"
@@ -268,6 +305,12 @@ def _norm_header_text(s: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _is_assessment_col(col_name: str) -> bool:
+    """Return True if `col_name` identifies a Baseline/Endline/Assessment column."""
+    nc = _norm_header_text(col_name)
+    return nc in _ASSESSMENT_CORE_COLS or "assessment" in nc
+
+
 def _blank_to_na(series: pd.Series) -> pd.Series:
     """Strip string series and convert blank/'nan'/'none'/'n/a' tokens to None."""
     if pd.api.types.is_numeric_dtype(series) or pd.api.types.is_datetime64_any_dtype(series):
@@ -284,6 +327,47 @@ def _clean_series_values(series: pd.Series) -> pd.Series:
         return pd.Series(dtype="object")
     cleaned = series.dropna().astype(str).str.strip()
     return cleaned[~cleaned.str.lower().isin(_NULL_TEXT_TOKENS)]
+
+
+def _sanitize_topic_df(df_s: pd.DataFrame) -> pd.DataFrame:
+    """
+    Keep Baseline/Endline assessment tables and columns out of Topic & SubTopic data.
+    - Pure assessment sheets (no populated Topic/SubTopic) return an empty DataFrame.
+    - Mixed sheets drop assessment-only rows and assessment columns.
+    """
+    if df_s is None or df_s.empty:
+        return pd.DataFrame()
+
+    core_cols = [c for c in df_s.columns if _is_assessment_col(c)]
+    if not core_cols:
+        return df_s
+
+    topic_cols = [c for c in ("Topic", "SubTopic") if c in df_s.columns]
+    has_topic = pd.Series(False, index=df_s.index)
+    for c in topic_cols:
+        has_topic |= _blank_to_na(df_s[c]).notna()
+
+    # Pure assessment sheet — reject completely
+    if len(core_cols) >= 2 and not has_topic.any():
+        return pd.DataFrame()
+
+    # Mixed sheet (both Topic and Assessment columns exist in the same Excel tab)
+    out = df_s.copy()
+    has_assess = pd.Series(False, index=out.index)
+    for c in core_cols:
+        has_assess |= _blank_to_na(out[c]).notna()
+
+    if has_assess.any():
+        out = out.loc[~(has_assess & ~has_topic)].copy()
+
+    out = out.drop(columns=core_cols, errors="ignore")
+
+    for c in list(out.columns):
+        if _norm_header_text(c) in _ASSESSMENT_SUPPORT_COLS:
+            if _clean_series_values(out[c]).empty:
+                out = out.drop(columns=[c])
+
+    return out
 
 
 def _dedupe_coalesce_columns(df_s: pd.DataFrame) -> pd.DataFrame:
@@ -380,7 +464,7 @@ _TOPIC_CANONICAL_RULES: list[tuple[str, tuple[str, ...], tuple[str, ...], tuple[
             "micro topic", "microtopic",
         ),
         ("subtopic", "sub topic", "subchapter", "microtopic"),
-        ("id", "code", "count", "number"),
+        ("id", "code", "count", "number", "assessment"),
     ),
     (
         "Topic",
@@ -394,6 +478,7 @@ _TOPIC_CANONICAL_RULES: list[tuple[str, tuple[str, ...], tuple[str, ...], tuple[
             "subtopic", "sub topic", "subchapter", "sub chapter",
             "microtopic", "micro topic", "id", "code", "count", "number",
             "status", "date", "type", "remark", "comment", "note", "feedback",
+            "assessment",
         ),
     ),
 ]
@@ -638,14 +723,19 @@ def load_selected_drm_data(selected_entries: list) -> dict:
 def load_topic_workbook(path: str) -> dict:
     """
     Load Topic/SubTopic, Cancelled, and Offline sheets from one monthly workbook.
-    Excludes cancel/offline sheets when selecting the Topic sheet, detects banner
-    headers, and normalizes/coalesces alias columns before multi-month concat.
+    Excludes cancel, offline, and baseline/endline/assessment sheets and requires
+    populated Topic or SubTopic columns before accepting a sheet.
     """
     if not os.path.exists(path):
-        return {"topic": pd.DataFrame(), "cancelled": pd.DataFrame(), "offline": pd.DataFrame()}
+        return {
+            "topic": pd.DataFrame(),
+            "cancelled": pd.DataFrame(),
+            "offline": pd.DataFrame(),
+            "topic_sheet": None,
+        }
 
     with pd.ExcelFile(path) as xl:
-        norm_sheets = [( _norm_header_text(s), s) for s in xl.sheet_names]
+        norm_sheets = [(_norm_header_text(s), s) for s in xl.sheet_names]
 
         def _read_by_keyword(keywords: tuple[str, ...]) -> pd.DataFrame:
             for norm_name, orig_name in norm_sheets:
@@ -653,8 +743,23 @@ def load_topic_workbook(path: str) -> dict:
                     return _read_excel_smart(xl, orig_name)
             return pd.DataFrame()
 
+        def _is_skipped_sheet(norm_name: str) -> bool:
+            skip_keywords = (
+                "cancel", "offline", "baseline", "endline",
+                "assessment", "pretest", "posttest", "marks", "score",
+            )
+            if any(sk in norm_name for sk in skip_keywords):
+                return True
+            return bool(re.search(r"\b(bl|el)\b", norm_name))
+
         def _score_topic_df(df_s: pd.DataFrame) -> int:
             if df_s.empty:
+                return 0
+            has_topic_data = any(
+                col in df_s.columns and not _clean_series_values(df_s[col]).empty
+                for col in ("Topic", "SubTopic")
+            )
+            if not has_topic_data:
                 return 0
             weights = {
                 "Topic": 4,
@@ -670,49 +775,40 @@ def load_topic_workbook(path: str) -> dict:
                 if col in df_s.columns and not _clean_series_values(df_s[col]).empty
             )
 
-        topic_keywords = ("topic", "subtopic", "sub topic", "curriculum", "syllabus", "lesson")
-        skip_keywords = ("cancel", "offline")
-        non_special = [
-            (n, o) for n, o in norm_sheets
-            if not any(sk in n for sk in skip_keywords)
-        ]
+        def _pick_best_sheet(candidates: list[tuple[str, str]]) -> tuple[pd.DataFrame, Optional[str]]:
+            best_score = 0
+            best_df = pd.DataFrame()
+            best_name = None
+            for norm_name, orig_name in candidates:
+                if any(w in norm_name for w in ("readme", "instruction", "pivot")) and len(candidates) > 1:
+                    continue
+                cand_df = _sanitize_topic_df(_read_excel_smart(xl, orig_name))
+                sc = _score_topic_df(cand_df)
+                if sc > best_score:
+                    best_score = sc
+                    best_df = cand_df
+                    best_name = orig_name
+            return best_df, best_name
 
-        # 1) Prefer non-cancel/non-offline sheets whose name signals topic content
+        topic_keywords = ("topic", "subtopic", "sub topic", "curriculum", "syllabus", "lesson")
+        non_special = [(n, o) for n, o in norm_sheets if not _is_skipped_sheet(n)]
         named_candidates = [
             (n, o) for n, o in non_special
             if any(tk in n for tk in topic_keywords)
         ]
 
-        topic_df = pd.DataFrame()
-        if named_candidates:
-            best_score = -1
-            for _, orig_name in named_candidates:
-                cand_df = _read_excel_smart(xl, orig_name)
-                sc = _score_topic_df(cand_df)
-                if sc > best_score:
-                    best_score = sc
-                    topic_df = cand_df
-        elif non_special:
-            # 2) Fallback: score non-cancel/non-offline sheets by populated canonical columns
-            best_score = -1
-            for norm_name, orig_name in non_special:
-                if any(skip_w in norm_name for skip_w in ("readme", "instruction", "pivot")) and len(non_special) > 1:
-                    continue
-                cand_df = _read_excel_smart(xl, orig_name)
-                sc = _score_topic_df(cand_df)
-                if sc > best_score:
-                    best_score = sc
-                    topic_df = cand_df
-        elif xl.sheet_names:
-            topic_df = _read_excel_smart(xl, xl.sheet_names[0])
+        topic_df, topic_sheet = _pick_best_sheet(named_candidates)
+        if topic_df.empty and non_special:
+            topic_df, topic_sheet = _pick_best_sheet(non_special)
 
         cancelled_df = _read_by_keyword(("cancel",))
         offline_df   = _read_by_keyword(("offline",))
 
     return {
-        "topic":     topic_df,
-        "cancelled": cancelled_df,
-        "offline":   offline_df,
+        "topic":       topic_df,
+        "cancelled":   cancelled_df,
+        "offline":     offline_df,
+        "topic_sheet": topic_sheet,
     }
 
 
@@ -720,12 +816,18 @@ def load_selected_topic_data(selected_entries: list) -> dict:
     topic_dfs, cancelled_dfs, offline_dfs = [], [], []
     matched_months = []
     missing_months = []
+    source_details = []
 
     for entry in selected_entries:
         topic_path = entry.get("topic")
         if topic_path and os.path.exists(topic_path):
             matched_months.append(entry["label"])
             wb_data = load_topic_workbook(topic_path)
+            sheet_used = wb_data.get("topic_sheet")
+            if sheet_used:
+                source_details.append(
+                    f"{entry['label']}: `{os.path.basename(topic_path)}` → `{sheet_used}`"
+                )
             for key, container in [
                 ("topic", topic_dfs),
                 ("cancelled", cancelled_dfs),
@@ -734,6 +836,10 @@ def load_selected_topic_data(selected_entries: list) -> dict:
                 df_s = wb_data.get(key, pd.DataFrame())
                 if not df_s.empty:
                     df_copy = df_s.copy()
+                    if key == "topic":
+                        df_copy = _sanitize_topic_df(df_copy)
+                        if df_copy.empty:
+                            continue
                     df_copy["Source Month"] = entry["label"]
                     container.append(df_copy)
         else:
@@ -755,6 +861,7 @@ def load_selected_topic_data(selected_entries: list) -> dict:
         "offline":        off_cat,
         "matched_months": matched_months,
         "missing_months": missing_months,
+        "source_details": source_details,
     }
 
 
@@ -2401,14 +2508,17 @@ def render_ops_dashboard():
     # TAB 5 — TOPIC & SUBTOPIC
     # ═════════════════════════════════════════════════════════════════════════
     with tab_top:
-        df_topic  = topic_data_raw.get("topic", pd.DataFrame())
-        df_canc   = topic_data_raw.get("cancelled", pd.DataFrame())
-        df_off    = topic_data_raw.get("offline", pd.DataFrame())
-        matched_m = topic_data_raw.get("matched_months", [])
-        missing_m = topic_data_raw.get("missing_months", [])
+        df_topic       = topic_data_raw.get("topic", pd.DataFrame())
+        df_canc        = topic_data_raw.get("cancelled", pd.DataFrame())
+        df_off         = topic_data_raw.get("offline", pd.DataFrame())
+        matched_m      = topic_data_raw.get("matched_months", [])
+        missing_m      = topic_data_raw.get("missing_months", [])
+        source_details = topic_data_raw.get("source_details", [])
 
         if matched_m:
             st.caption(f"Loaded Topic & SubTopic workbooks for: **{', '.join(matched_m)}**")
+        if source_details:
+            st.caption("Sheets used: " + "  ·  ".join(source_details))
         if missing_m:
             st.warning(f"No Topic workbook found for: {', '.join(missing_m)}")
 
@@ -2429,312 +2539,4 @@ def render_ops_dashboard():
             topic_filter_candidates = {
                 "Donor":   (("Donor", "Donor Name"), ("donorid", "donorcode", "donortype")),
                 "State":   (("State", "Center State", "Centre State"), ("volunteer", "residence", "teacher", "student")),
-                "Centre":  (("Center Name", "Centre Name", "Center", "School"), ("state", "id", "code", "type", "district", "address")),
-                "Subject": (("Subject", "Course"), ("topic", "subtopic", "id", "code")),
-                "Grade":   (("Grade", "Class"), ("id", "code", "upgrade")),
-                "Topic":   (("Topic", "Topic Name", "Chapter"), ("subtopic", "subchapter", "microtopic", "id", "code", "count")),
-            }
-
-            col_donor  = _pick_col_fuzzy(df_topic, *topic_filter_candidates["Donor"])
-            col_state  = _pick_col_fuzzy(df_topic, *topic_filter_candidates["State"])
-            col_center = _pick_col_fuzzy(df_topic, *topic_filter_candidates["Centre"])
-            col_subj   = _pick_col_fuzzy(df_topic, *topic_filter_candidates["Subject"])
-            col_grade  = _pick_col_fuzzy(df_topic, *topic_filter_candidates["Grade"])
-            col_topic  = _pick_col_fuzzy(df_topic, *topic_filter_candidates["Topic"])
-            col_subtop = _pick_col_fuzzy(
-                df_topic,
-                ("SubTopic", "Sub Topic", "Sub-Topic", "Subtopic Name"),
-                exclude=("id", "code", "count"),
-            )
-
-            if not col_donor:
-                st.caption("ℹ️ Donor column was not found in the selected Topic workbook(s) and could not be matched from VRM/DRM centres.")
-
-            ft, top_selections = _apply_dropdown_multiselect_filters(
-                df_topic,
-                [
-                    ("Donor",   col_donor),
-                    ("State",   col_state),
-                    ("Centre",  col_center),
-                    ("Subject", col_subj),
-                    ("Grade",   col_grade),
-                    ("Topic",   col_topic),
-                ],
-                key_prefix="top_flt",
-            )
-
-            fcanc = _filter_related_sheet(df_canc, top_selections, topic_filter_candidates)
-            foff  = _filter_related_sheet(df_off,  top_selections, topic_filter_candidates)
-
-            unique_topics_cnt    = _clean_series_values(ft[col_topic]).nunique() if col_topic and not ft.empty else 0
-            unique_subtopics_cnt = _clean_series_values(ft[col_subtop]).nunique() if col_subtop and not ft.empty else 0
-
-            tk1, tk2, tk3, tk4, tk5 = st.columns(5)
-            tk1.markdown(_kpi("Topic Records",    f"{len(ft):,}",            P["teal"],   "filtered rows"),      unsafe_allow_html=True)
-            tk2.markdown(_kpi("Unique Topics",    f"{unique_topics_cnt:,}",  P["green"],  "distinct topics"),    unsafe_allow_html=True)
-            tk3.markdown(_kpi("Unique SubTopics", f"{unique_subtopics_cnt:,}", P["violet"], "distinct subtopics"), unsafe_allow_html=True)
-            tk4.markdown(_kpi("Cancelled Sheet",  f"{len(fcanc):,}",         P["coral"],  "filtered cancelled"), unsafe_allow_html=True)
-            tk5.markdown(_kpi("Offline Sheet",    f"{len(foff):,}",          P["amber"],  "filtered offline"),   unsafe_allow_html=True)
-
-            st.markdown("---")
-
-            if not ft.empty:
-                tc1, tc2 = st.columns(2)
-                with tc1:
-                    st.markdown("##### Top 15 Topics Covered")
-                    if col_topic:
-                        clean_topics = _clean_series_values(ft[col_topic])
-                        if clean_topics.empty:
-                            st.info(f"ℹ️ No non-empty Topic values found in column `{col_topic}` for the selected filters.")
-                        else:
-                            top_topics = clean_topics.value_counts().head(15).reset_index()
-                            top_topics.columns = ["Topic", "Count"]
-                            top_topics = top_topics.sort_values("Count", ascending=True)
-                            fig_tt = px.bar(
-                                top_topics, x="Count", y="Topic",
-                                orientation="h", text="Count",
-                                color="Count", color_continuous_scale=[P["sky"], P["teal"]],
-                            )
-                            fig_tt.update_traces(textposition="outside", marker_line_width=0)
-                            fig_tt.update_coloraxes(showscale=False)
-                            _layout(fig_tt, height=max(320, len(top_topics) * 28), margin=dict(l=0, r=50, t=10, b=0))
-                            fig_tt.update_layout(xaxis_title="Sessions / Records", yaxis_title="")
-                            fig_tt.update_xaxes(showgrid=True, gridcolor=GRID)
-                            fig_tt.update_yaxes(showgrid=False)
-                            st.plotly_chart(fig_tt, use_container_width=True)
-                    else:
-                        st.info("ℹ️ No Topic column detected in the loaded workbook(s).")
-
-                with tc2:
-                    st.markdown("##### Records by Subject")
-                    if col_subj:
-                        clean_subjects = _clean_series_values(ft[col_subj])
-                        if clean_subjects.empty:
-                            st.info(f"ℹ️ No non-empty Subject values found in column `{col_subj}` for the selected filters.")
-                        else:
-                            subj_cnt = clean_subjects.value_counts().reset_index()
-                            subj_cnt.columns = ["Subject", "Count"]
-                            subj_cnt = subj_cnt.sort_values("Count", ascending=True)
-                            fig_ts = px.bar(
-                                subj_cnt, x="Count", y="Subject",
-                                orientation="h", text="Count",
-                                color="Count", color_continuous_scale=[P["mint"], P["green"]],
-                            )
-                            fig_ts.update_traces(textposition="outside", marker_line_width=0)
-                            fig_ts.update_coloraxes(showscale=False)
-                            _layout(fig_ts, height=max(320, len(subj_cnt) * 32), margin=dict(l=0, r=50, t=10, b=0))
-                            fig_ts.update_layout(xaxis_title="Records", yaxis_title="")
-                            fig_ts.update_xaxes(showgrid=True, gridcolor=GRID)
-                            fig_ts.update_yaxes(showgrid=False)
-                            st.plotly_chart(fig_ts, use_container_width=True)
-                    else:
-                        st.info("ℹ️ No Subject column detected in the loaded workbook(s).")
-
-                st.markdown("##### Topic & SubTopic Data")
-                st.dataframe(ft, use_container_width=True, hide_index=True, height=380)
-            else:
-                st.info("🔍 No Topic & SubTopic records match the selected filters.")
-
-            if not df_canc.empty:
-                with st.expander(f"❌ Cancelled Sessions Sheet ({len(fcanc):,} of {len(df_canc):,} rows)"):
-                    if fcanc.empty:
-                        st.info("🔍 No Cancelled records match the selected filters.")
-                    else:
-                        st.dataframe(fcanc, use_container_width=True, hide_index=True, height=300)
-
-            if not df_off.empty:
-                with st.expander(f"🟡 Offline Sessions Sheet ({len(foff):,} of {len(df_off):,} rows)"):
-                    if foff.empty:
-                        st.info("🔍 No Offline records match the selected filters.")
-                    else:
-                        st.dataframe(foff, use_container_width=True, hide_index=True, height=300)
-
-    # ═════════════════════════════════════════════════════════════════════════
-    # TAB 6 — BASELINE ONLY
-    # ═════════════════════════════════════════════════════════════════════════
-    with tab_bl:
-        bl_files = discover_baseline_files(DATA_DIR)
-
-        if not bl_files:
-            st.info(
-                f"🎯 No Baseline-only workbook found in `{DATA_DIR}` "
-                "(expected filenames starting with `BL` or `Baseline`, excluding combined Endline files)."
-            )
-            uploaded_bl = st.file_uploader(
-                "Upload a Baseline Excel workbook (.xlsx)",
-                type=["xlsx", "xls"],
-                key="bl_upload",
-            )
-            if uploaded_bl is not None:
-                df_bl = pd.read_excel(uploaded_bl)
-                df_bl.columns = df_bl.columns.str.strip()
-                df_bl = _clean_state_columns(df_bl)
-                bl_label = uploaded_bl.name
-            else:
-                df_bl = pd.DataFrame()
-                bl_label = ""
-        else:
-            bl_names = list(bl_files.keys())
-            sel_bl_file = st.selectbox(
-                "📄 Select Baseline Workbook",
-                options=bl_names,
-                index=len(bl_names) - 1,
-                key="bl_file_select",
-            )
-            bl_label = sel_bl_file
-            with st.spinner(f"Loading {sel_bl_file}…"):
-                df_bl = load_baseline_workbook(bl_files[sel_bl_file])
-
-        if not df_bl.empty:
-            bl_donor   = _pick_col_fuzzy(df_bl, ("Donor", "Donor Name"), exclude=("id", "code", "type"))
-            bl_state   = _pick_col_fuzzy(df_bl, ("State", "Center State", "Centre State"), exclude=("volunteer", "residence"))
-            bl_center  = _pick_col_fuzzy(df_bl, ("Center Name", "Centre Name", "Center", "School"), exclude=("state", "id", "code"))
-            bl_subject = _pick_col_fuzzy(df_bl, ("Subject", "Course"), exclude=("id", "code"))
-            bl_grade   = _pick_col_fuzzy(df_bl, ("Grade", "Class"), exclude=("id", "code"))
-            bl_student = _pick_col_fuzzy(df_bl, ("Student ID", "Student Name", "Student"))
-
-            # Explicitly detect Percentage column ONLY if column genuinely denotes %
-            bl_pct = None
-            for col in df_bl.columns:
-                raw_l = str(col).strip().lower()
-                norm_c = re.sub(r"[^a-z0-9]+", "", raw_l)
-                if "%" in raw_l or "percent" in norm_c or norm_c.endswith("pct") or norm_c.startswith("pct"):
-                    bl_pct = col
-                    break
-
-            # Detect Total / Max Marks column
-            bl_total = _pick_col_fuzzy(
-                df_bl,
-                ("Total Marks", "Max Marks", "Maximum Marks", "Full Marks", "Out Of"),
-            )
-
-            # Completed section (uploaded file ended mid-expression here)
-            non_total_cols = [
-                c for c in df_bl.columns
-                if c not in (bl_total, bl_pct)
-                and not any(
-                    excl in re.sub(r"[^a-z0-9]+", "", str(c).lower())
-                    for excl in ("total", "max", "full", "outof", "percent", "pct")
-                )
-            ]
-
-            bl_marks = _pick_col_fuzzy(
-                df_bl[non_total_cols] if non_total_cols else df_bl,
-                ("Obtained Marks", "Marks Obtained", "Baseline Marks", "BL Marks", "Baseline Score", "BL Score", "Score", "Marks"),
-                exclude=("total", "max", "full", "outof", "percent", "pct"),
-            )
-
-            st.caption(f"Loaded Baseline workbook: **{bl_label}**")
-
-            fbl, _ = _apply_dropdown_multiselect_filters(
-                df_bl,
-                [
-                    ("Donor",   bl_donor),
-                    ("State",   bl_state),
-                    ("Centre",  bl_center),
-                    ("Subject", bl_subject),
-                    ("Grade",   bl_grade),
-                ],
-                key_prefix="bl_flt",
-            )
-
-            if fbl.empty:
-                st.info("🔍 No Baseline records match the selected filters.")
-            else:
-                work_bl = fbl.copy()
-                if bl_pct and bl_pct in work_bl.columns:
-                    raw_pct = work_bl[bl_pct].astype(str).str.replace("%", "", regex=False).str.strip()
-                    pct_vals = pd.to_numeric(raw_pct, errors="coerce")
-                    if pct_vals.dropna().between(0, 1).mean() > 0.8 and pct_vals.max() <= 1.0:
-                        pct_vals = pct_vals * 100
-                    work_bl["_bl_pct"] = pct_vals
-                elif bl_marks and bl_total and bl_marks in work_bl.columns and bl_total in work_bl.columns:
-                    m_num = pd.to_numeric(work_bl[bl_marks], errors="coerce")
-                    t_num = pd.to_numeric(work_bl[bl_total], errors="coerce").replace(0, float("nan"))
-                    work_bl["_bl_pct"] = (m_num / t_num * 100).clip(lower=0, upper=100)
-                else:
-                    work_bl["_bl_pct"] = pd.NA
-
-                marks_num = pd.to_numeric(work_bl[bl_marks], errors="coerce") if bl_marks and bl_marks in work_bl.columns else pd.Series(dtype="float64")
-                avg_pct   = pd.to_numeric(work_bl["_bl_pct"], errors="coerce").mean()
-                avg_marks = marks_num.mean() if not marks_num.empty else float("nan")
-                uniq_stu  = _clean_series_values(work_bl[bl_student]).nunique() if bl_student else 0
-                uniq_ctr  = _clean_series_values(work_bl[bl_center]).nunique() if bl_center else 0
-
-                bk1, bk2, bk3, bk4, bk5 = st.columns(5)
-                bk1.markdown(_kpi("Baseline Rows",   f"{len(work_bl):,}",                                      P["teal"],   "filtered records"), unsafe_allow_html=True)
-                bk2.markdown(_kpi("Unique Students", f"{uniq_stu:,}",                                          P["green"],  "distinct students"), unsafe_allow_html=True)
-                bk3.markdown(_kpi("Centres",         f"{uniq_ctr:,}",                                          P["violet"], "distinct centres"), unsafe_allow_html=True)
-                bk4.markdown(_kpi("Avg Score %",     f"{avg_pct:.1f}%" if pd.notna(avg_pct) else "N/A",        P["orange"], "mean percentage"), unsafe_allow_html=True)
-                bk5.markdown(_kpi("Avg Marks",       f"{avg_marks:.1f}" if pd.notna(avg_marks) else "N/A",     P["amber"],  "mean obtained marks"), unsafe_allow_html=True)
-
-                st.markdown("---")
-                if work_bl["_bl_pct"].notna().any():
-                    bc1, bc2 = st.columns(2)
-                    with bc1:
-                        if bl_subject:
-                            st.markdown("##### Avg Baseline % by Subject")
-                            bl_s = (
-                                work_bl.assign(_pct=pd.to_numeric(work_bl["_bl_pct"], errors="coerce"))
-                                .dropna(subset=[bl_subject, "_pct"])
-                                .groupby(bl_subject)["_pct"].mean()
-                                .reset_index().rename(columns={"_pct": "Avg %"})
-                                .sort_values("Avg %", ascending=True)
-                            )
-                            if not bl_s.empty:
-                                fig_bls = px.bar(
-                                    bl_s, x="Avg %", y=bl_subject, orientation="h",
-                                    text=bl_s["Avg %"].round(1).astype(str) + "%",
-                                    color="Avg %", color_continuous_scale=[P["sky"], P["teal"]],
-                                )
-                                fig_bls.update_traces(textposition="outside", marker_line_width=0)
-                                fig_bls.update_coloraxes(showscale=False)
-                                _layout(fig_bls, height=max(300, len(bl_s) * 32), margin=dict(l=0, r=60, t=10, b=0))
-                                fig_bls.update_layout(xaxis_title="Avg Score %", yaxis_title="")
-                                fig_bls.update_xaxes(range=[0, 115], ticksuffix="%", showgrid=True, gridcolor=GRID)
-                                fig_bls.update_yaxes(showgrid=False)
-                                st.plotly_chart(fig_bls, use_container_width=True)
-                    with bc2:
-                        if bl_state:
-                            st.markdown("##### Avg Baseline % by State")
-                            bl_st = (
-                                work_bl.assign(_pct=pd.to_numeric(work_bl["_bl_pct"], errors="coerce"))
-                                .dropna(subset=[bl_state, "_pct"])
-                                .groupby(bl_state)["_pct"].mean()
-                                .reset_index().rename(columns={"_pct": "Avg %"})
-                                .sort_values("Avg %", ascending=True)
-                            )
-                            if not bl_st.empty:
-                                fig_blst = px.bar(
-                                    bl_st, x="Avg %", y=bl_state, orientation="h",
-                                    text=bl_st["Avg %"].round(1).astype(str) + "%",
-                                    color="Avg %", color_continuous_scale=[P["mint"], P["green"]],
-                                )
-                                fig_blst.update_traces(textposition="outside", marker_line_width=0)
-                                fig_blst.update_coloraxes(showscale=False)
-                                _layout(fig_blst, height=max(300, len(bl_st) * 32), margin=dict(l=0, r=60, t=10, b=0))
-                                fig_blst.update_layout(xaxis_title="Avg Score %", yaxis_title="")
-                                fig_blst.update_xaxes(range=[0, 115], ticksuffix="%", showgrid=True, gridcolor=GRID)
-                                fig_blst.update_yaxes(showgrid=False)
-                                st.plotly_chart(fig_blst, use_container_width=True)
-
-                    st.markdown("##### Baseline Score % Distribution")
-                    fig_bl_hist = px.histogram(
-                        work_bl.assign(_pct=pd.to_numeric(work_bl["_bl_pct"], errors="coerce")).dropna(subset=["_pct"]),
-                        x="_pct", nbins=20, color_discrete_sequence=[P["violet"]], opacity=0.82,
-                    )
-                    _layout(fig_bl_hist, height=260, margin=dict(l=0, r=0, t=10, b=0))
-                    fig_bl_hist.update_layout(xaxis_title="Baseline Score %", yaxis_title="Students / Records", bargap=0.05)
-                    st.plotly_chart(fig_bl_hist, use_container_width=True)
-
-                st.markdown("##### Baseline Data")
-                st.dataframe(fbl, use_container_width=True, hide_index=True, height=380)
-
-
-if __name__ == "__main__":
-    st.set_page_config(
-        page_title="eVidyaloka Operations & Impact Command Center",
-        page_icon="🏢",
-        layout="wide",
-    )
-    render_ops_dashboard()
+                "Centre":  (("Center Name", "Centre Name", "Center", "School"), ("state",
